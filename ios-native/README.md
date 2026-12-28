@@ -41,4 +41,4 @@ Release 默认连接官方站。自行签名需设置自己的团队和 Bundle I
 
 [API.swift](Sources/API.swift) 处理会话与安装标识，[Store.swift](Sources/Store.swift) 管理切站状态，[Integration.swift](Sources/Integration.swift) 负责识图与模型请求，[AutomationView.swift](Sources/AutomationView.swift) 管理快捷指令和 MCP。工程文件已入库，调整结构时先改 [project.yml](project.yml)，再运行 `xcodegen generate`。
 
-截图使用合成数据。代码和品牌素材的分发授权待确认。
+截图使用合成数据。代码以 [AGPL-3.0](../LICENSE) 授权，名称和图标见[品牌使用说明](../TRADEMARKS.md)。

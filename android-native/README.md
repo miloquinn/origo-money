@@ -44,4 +44,4 @@
 
 ## 维护入口
 
-[Api.kt](app/src/main/java/xin/origo/money/Api.kt) 处理网络和凭据，[MoneyModel.kt](app/src/main/java/xin/origo/money/MoneyModel.kt) 管理会话与切站，[Integration.kt](app/src/main/java/xin/origo/money/Integration.kt) 管理模型配置、识图和发送。第三方许可见 [Mochi Compose](app/src/main/assets/licenses/)。项目代码和品牌素材的分发授权待确认。
+[Api.kt](app/src/main/java/xin/origo/money/Api.kt) 处理网络和凭据，[MoneyModel.kt](app/src/main/java/xin/origo/money/MoneyModel.kt) 管理会话与切站，[Integration.kt](app/src/main/java/xin/origo/money/Integration.kt) 管理模型配置、识图和发送。代码以 [AGPL-3.0](../LICENSE) 授权，与 Google ML Kit 一起分发适用[附加许可](../LICENSE-EXCEPTION.md)，名称和图标见[品牌使用说明](../TRADEMARKS.md)。第三方许可见 [Mochi Compose](app/src/main/assets/licenses/)。
