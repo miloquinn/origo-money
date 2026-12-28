@@ -79,10 +79,18 @@ def add(conn, item, source, receipt=None, *, uid, book=0, device=None):
 
 
 def recognize(text):
+    if detail := assistant.refund_detail(text):
+        message = detail["text"].split("。")[0]
+        if message.startswith("付款 ¥"):
+            message += "。未自动入账，请在对话核对"
+        raise HTTPException(422, message)
     text = text.replace("，", ",")
     if not any(
         x in text for x in ["支付成功", "交易成功", "付款成功", "已支付"]
-    ) or re.search("待支付|支付失败|退款|转账|已撤销|收款成功", text):
+    ) or re.search(
+        "未支付|待支付|未付款|支付失败|交易失败|付款失败|退款|转账|已撤销|收款成功|交易关闭|已取消",
+        text,
+    ):
         raise HTTPException(422, "未确认付款成功，请手动记账")
     values = re.findall(
         r"(?:实付(?:金额)?|付款金额|支付金额)\s*[：:]?\s*[¥￥]?\s*([0-9,.]+)", text
@@ -101,7 +109,7 @@ def recognize(text):
     if len(amounts) != 1:
         raise HTTPException(422, "实付金额不明确，请手动记账")
     match = re.search(
-        r"(?:商户(?:名称)?|商家(?:名称)?|付款给|交易对方|收款方)\s*[：:]?\s*([^\n]+)",
+        r"(?:商户(?:名称|全称)?|商家(?:名称)?|付款给|交易对方|收款方)\s*[：:]?\s*([^\n]+)",
         text,
     )
     merchant = match[1].strip() if match else ""
@@ -119,7 +127,7 @@ def recognize(text):
     when = datetime.now(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None, microsecond=0)
     stamp = re.search(
         r"(?:支付时间|付款时间|交易时间)\s*[：:]?\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d\d?:\d\d(?::\d\d)?)",
-        text,
+        text.translate(str.maketrans("年月日：", "-- :")),
     )
     if stamp:
         stamp = stamp[1].replace("/", "-")
@@ -621,8 +629,11 @@ def create_app(folder=None, *, hosted=None):
                 if previous:
                     item.category = previous[0]
             device_id = None
-            if body.device_id:
-                device_id = int(body.device_id)
+            bound = getattr(request.state, "shortcut_device", "")
+            if bound and body.device_id and body.device_id != bound:
+                raise HTTPException(422, "配置码与设备编号不一致，请检查快捷指令")
+            if bound or body.device_id:
+                device_id = int(bound or body.device_id)
                 if not con.execute(
                     "SELECT 1 FROM device_names WHERE user_id=? AND id=?",
                     (uid, device_id),

@@ -43,10 +43,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -215,7 +217,7 @@ private val ThemeIcon = settingIcon("theme", "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 
 
 /** 设置里的各级页面。up 是上一级，返回时逐级退回。 */
 private enum class SettingsPage(val up: SettingsPage?) {
-    Home(null), Account(Home), Devices(Account), Activity(Account), Look(Home), Ai(Home), Mcp(Home), Server(Home);
+    Home(null), Account(Home), Devices(Account), Activity(Account), Look(Home), AutoBook(Home), Ai(Home), Mcp(Home), Server(Home);
     val depth: Int get() = if (up == null) 0 else up.depth + 1
     /** 需要读取账号详情的页面。 */
     val aboutAccount get() = this == Account || up == Account
@@ -319,6 +321,7 @@ fun SettingsScreen(model: MoneyModel, padding: PaddingValues) {
                     IconPanel(model)
                 }
                 SettingsPage.Ai -> Screen("元知 AI", padding, 12.dp, back) { AiSettings(model) }
+                SettingsPage.AutoBook -> Screen("自动记账", padding, 16.dp, back) { AutoBookkeepingSettings(model) }
                 SettingsPage.Mcp -> Screen("MCP 接入", padding, 16.dp, back) { McpSettings(model) }
                 SettingsPage.Server -> Screen("服务器", padding, 12.dp, back) { ServerSettings(model) }
             }
@@ -416,7 +419,20 @@ private fun SettingsHome(model: MoneyModel, padding: PaddingValues, open: (Setti
     Screen("设置", padding, 20.dp) {
         model.user?.let { ProfileCard(it, model.needsLogin) { open(SettingsPage.Account) } }
         SettingGroup {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var autoStatus by remember { mutableStateOf(autoBookkeepingStatus(context)) }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, context) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        autoStatus = autoBookkeepingStatus(context)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
             SettingRow("导入账单", Icons.Import) { model.page = Page.Import }
+            SettingRow("自动记账", AutoBookIcon, value = autoStatus) { open(SettingsPage.AutoBook) }
             val stale = model.stale
             SettingRow("同步", SyncIcon, value = if (model.syncing) "正在同步" else if (stale == null) "${model.syncedAt} 已同步" else "重试", note = stale, noteColor = LocalTones.current.warnInk,
                 trailing = null, enabled = !model.syncing, loading = model.syncing) { model.manualRefresh() }

@@ -511,6 +511,13 @@ class Accounts:
 
     def identity(self, c, r, shortcut=False):
         raw = token(r)
+        # Only a shortcut credential can carry a device suffix. Ownership is
+        # checked again in the write transaction, just like legacy device_id.
+        if shortcut and not web(r) and "." in raw:
+            raw, _, device = raw.rpartition(".")
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", device):
+                raise HTTPException(401, "快捷指令配置码无效")
+            r.state.shortcut_device = device
         u = None
         if raw:
             key = digest(raw)

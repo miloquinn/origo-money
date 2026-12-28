@@ -25,3 +25,18 @@
 - 1.9.2 把状态栏避让放在整个 MonthViewport 上，列表与磨砂从状态栏底部才开始。改为从窗口顶端连续绘制，标题按系统安全区避让开孔。首项与刷新指示器共用安全区和实测标题高度，搜索和筛选展开时同步调整。系统图标跟随应用主题。
 - PKT110 回读状态栏 135 px，仅用于复核，未写死。带开孔的 Pixel 模拟器使用临时演示账本检查总览首屏、深浅色滚动、主题切换、明细和刷新指示器。未在真机查看私人账目，未实测 Android 11 及以下。
 - 最终 Debug、12 项单测、Release 签名和正式地址与凭据检查通过。PKT110 从 1.9.2（17）保数据覆盖，启动并回读为 1.9.3（18）。若要恢复此前布局，将本次 MonthViewport 与系统栏修改回退后递增版本号重新签名覆盖，不卸载。
+
+## 2026-12-28 · 1.9.5（20）安卓无障碍自动记账
+
+- 原因：安卓此前仅支持手动或分享截图记账，付款后仍需多步操作。
+- 改动：新增可选无障碍服务 `AutoBookkeepingService`（仅白名单 9 个支付包名，`isAccessibilityTool=false`、`flagDefault`）、纯 Kotlin 解析器 `PaymentParser`（支持拆分符号/小数/千分位金额、退款详情核对、渠道与分类预测、防聊天/订单列表误触）、`TYPE_ACCESSIBILITY_OVERLAY` 底部确认悬浮卡片 `AutoBookkeepingOverlay` 及「设置 → 自动记账」页（总开关、按应用过滤、权限与「受限制的设置」引导、示例预览卡片）。复用现有 `/api/entries` 的 `request_id` 幂等与 `confirmed_duplicate` 防重确认，默认写入个人账本，无需改动服务端。
+- 复审修复：补强 `mergeNodes()` 连续金额折叠与 `-¥` 合并；显式 `实付` 为 0 或冲突时直接放弃不回落代金券/订单额；新增 `sessionEpoch` 同步作废与 `hasSessionHint` 轻量会话判断（避免事件流触发 KeyStore 解密）；锁屏与熄屏立即撤下悬浮窗；跟踪 `savedDismissTask` 与 `dismissing` 防止误触和误关新卡；原付款入账后即时刷新账本并在 401/重复提示中保留已记状态；芯片热区 48dp 并接入 `selectableGroup` / `liveRegion`；修复悬浮窗阴影裁切与预览卡片点击穿透；非个人账本点「编辑」时提示核对账本。
+- 验证：25 项 JVM 单测通过（含新增 13 项 `PaymentParserTest`）。模拟器连本地临时演示服务 `preview.py`，实测深/浅色设置页、服务绑定状态、真实 `TYPE_ACCESSIBILITY_OVERLAY` 弹出、芯片滚动与预览、支出保存（`瑞幸咖啡 ¥18.50`）、退款详情双笔保存（`某充电桩 −¥2.00 / +¥0.57`）及「编辑」回填跳转。Release 包 R8 压缩、v2/v3 签名、生产地址、无凭据/调试残留与无障碍 XML 白名单校验通过。Android 测试机从 1.9.4（19）原地覆盖安装并回读 1.9.5（20），`firstInstallTime` 未变，冷启动 223ms 无崩溃。未在真机开启无障碍并实测真实微信/支付宝等支付页面，也未测 Android 8–12 实机。
+- 回滚：`out/capture/android-before.apk` 保留上一版安装包；若需回退，在回退源码后递增版本号重新签名覆盖安装，避免卸载。
+
+## 2026-12-28 · 1.9.6（21）双通道自动记账优化与安全加固
+
+- 原因：真机实测发现微信发红包流程（`LuckyMoneyNewPrepareUI → UIPageFragmentActivity → LauncherUI`）不会停留「支付成功」页；同时排查出旧版防抖饿死、容器 `contentDescription` 漏采及 `转账`/`指纹支付`/`红包` 误杀问题。
+- 改动：无障碍服务升级为 260ms 节流 + 280ms 尾扫（避免动效/倒计时饿死）、放开小容器 `contentDescription` 采集、支持转账与微信发红包确认过渡态（需返回聊天页且红包气泡增加，取消停留在准备页 600ms 即作废）、白名单新增淘宝（共 10 个包名）并展示非敏感本机诊断状态。新增可选通知监听 `AutoBookkeepingNotificationService` + `NotificationParser` 覆盖微信支付凭证、支付宝交易提醒、免密扣款及可选银行动账短信；悬浮卡片支持支出/转账/退款/退款详情，跨通道按来源去重。
+- 复审加固：修复银行短信 `校验码` 误抓风险并改为默认关闭（强制人民币前缀或 `元` 后缀）；微信通知改为精确标题白名单且前置拦截（绝不读取私聊/群聊正文）；锁屏回退通知改为 `VISIBILITY_PRIVATE` + 脱敏 `publicVersion` + `localOnly` + 15 分钟超时，并在设置页接入 Android 13+ `POST_NOTIFICATIONS` 运行时申请；修复金额正则中文逗号 `，` 经 NFKC 转换后误拒、`满25元` 截尾及相邻数字节点拼接错误；`sessionApi` 移入 `Dispatchers.IO`，外部通知不打断在途保存/重复核对，`consumeAutoDraft` 仅在显式 Intent 触发且界面空闲时消费。
+- 验证：30 项 JVM 单测通过（`LedgerTest` 10、`PaymentParserTest` 14、`NotificationParserTest` 4、`ServerPolicyTest` 2）。Release R8 压缩、v2/v3 签名、生产地址、无凭据/调试残留与 Manifest/XML 校验通过。Android 测试机从 1.9.5（20）原地覆盖安装并回读 1.9.6（21），`firstInstallTime` 未变，冷启动 253ms 无崩溃。真实支付 App 通知与新无障碍流程待真机开启「通知读取」后实测。

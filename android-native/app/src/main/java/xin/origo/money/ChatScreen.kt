@@ -132,7 +132,7 @@ fun ChatScreen(model: MoneyModel, chat: ChatSession = model.chatSession) {
     var editing by remember { mutableStateOf(false) }
     val openSettings = { focus.clearFocus(); setting = true }
     // 发送目标没填完就先去填，不发出任何内容。
-    fun checked(act: () -> Unit) { chat.config?.let { if (problem(it) != null) openSettings() else act() } }
+    fun checked(shared: Boolean, act: () -> Unit) { chat.config?.let { if (!shared && problem(it) != null) openSettings() else act() } }
     fun start(text: String) { chat.text = TextFieldValue(text, TextRange(text.length)); input.requestFocus() }
 
     LaunchedEffect(chat) { chat.config = model.chatConfig() }
@@ -143,7 +143,7 @@ fun ChatScreen(model: MoneyModel, chat: ChatSession = model.chatSession) {
                 Row(Modifier.weight(1f, fill = false).clip(CircleShape)
                     .clickable(onClickLabel = "模型设置", role = Role.Button, onClick = openSettings)
                     .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(chat.config?.let(::targetName) ?: "记账助手", Modifier.weight(1f, fill = false),
+                    Text(if (chat.sharedPhoto) "手机识图" else chat.config?.let(::targetName) ?: "记账助手", Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Icon(Icons.Down, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -158,8 +158,8 @@ fun ChatScreen(model: MoneyModel, chat: ChatSession = model.chatSession) {
         Column(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()
             .windowInsetsPadding(if (editing) bottom.union(WindowInsets.ime) else bottom)) {
             if (chat.messages.isEmpty()) Welcome(Modifier.weight(1f)) { start(Example) }
-            else Conversation(model, chat, Modifier.weight(1f), { id -> checked { chat.retry(model, id) } })
-            Composer(model, chat, input, { editing = it }) { checked { chat.send(model) } }
+            else Conversation(model, chat, Modifier.weight(1f), { id -> checked(chat.messages.any { it.id == id && it.shared }) { chat.retry(model, id) } })
+            Composer(model, chat, input, { editing = it }) { checked(chat.sharedPhoto) { chat.send(model) } }
         }
     }
 
@@ -383,7 +383,7 @@ private fun Composer(model: MoneyModel, chat: ChatSession, input: FocusRequester
                     Box(Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)).background(c.surfaceContainerHighest), Alignment.Center) {
                         if (photo != null) Image(photo.thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) else MochiProgressRing(null, Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
-                    Text(if (photo == null) "正在处理图片" else if (chat.config?.custom == true) "图片会一并发送" else "只发送识别出的文字", Modifier.weight(1f), fontSize = 13.sp, color = c.onSurfaceVariant)
+                    Text(if (photo == null) "正在处理图片" else if (chat.sharedPhoto) "本机识图 · 仅发送文字到账本" else if (chat.config?.custom == true) "图片会一并发送" else "只发送识别出的文字", Modifier.weight(1f), fontSize = 13.sp, color = c.onSurfaceVariant)
                     ActionIcon({ chat.dropPhoto() }) { Icon(Icons.Close, "移除图片", Modifier.size(20.dp), tint = c.onSurfaceVariant) }
                 }
                 Row(Modifier.padding(start = 17.dp), verticalAlignment = Alignment.Bottom) {
@@ -489,7 +489,7 @@ private fun ChatSettings(model: MoneyModel, talking: Boolean, close: () -> Unit,
 /** 一次对话，只在内存里。换账号或换账本时由外层换新。 */
 class ChatSession {
     data class Message(val mine: Boolean, val text: String, val thumb: ImageBitmap? = null, /** 收到回复后就释放，只留缩略图。 */ val jpeg: ByteArray? = null,
-        val drafts: List<ChatDraft> = emptyList(), val opened: Set<Int> = emptySet(), val waiting: Boolean = false, val failure: String? = null, val id: String = UUID.randomUUID().toString()) {
+        val shared: Boolean = false, val drafts: List<ChatDraft> = emptyList(), val opened: Set<Int> = emptySet(), val waiting: Boolean = false, val failure: String? = null, val id: String = UUID.randomUUID().toString()) {
         /** 带进下一轮的文字。有草稿时沿用回复的 JSON 结构，方便接着说“金额改一下”。 */
         val turn: ChatTurn get() = ChatTurn(if (mine) "user" else "assistant", if (drafts.isEmpty()) text else structured())
         private fun structured(): String {
@@ -512,6 +512,7 @@ class ChatSession {
     var messages by mutableStateOf<List<Message>>(emptyList()); private set
     var sending by mutableStateOf(false); private set
     var photo by mutableStateOf<Photo?>(null); private set
+    var sharedPhoto by mutableStateOf(false); private set
     var loadingPhoto by mutableStateOf(false); private set
     var photoError by mutableStateOf<String?>(null); private set
     /** 有新内容时递增，界面据此滚到末尾。 */
@@ -524,7 +525,7 @@ class ChatSession {
 
     fun send(model: MoneyModel) {
         if (!ready) return
-        val message = Message(true, text.text.trim().ifEmpty { "识别这张图片里的账目" }, photo?.thumb, photo?.jpeg)
+        val message = Message(true, text.text.trim().ifEmpty { "识别这张图片里的账目" }, photo?.thumb, photo?.jpeg, shared = sharedPhoto)
         text = TextFieldValue(); dropPhoto()
         messages = messages + message
         run(model, message)
@@ -548,9 +549,9 @@ class ChatSession {
     private fun change(id: String, edit: (Message) -> Message) { messages = messages.map { if (it.id == id) edit(it) else it } }
 
     private fun run(model: MoneyModel, message: Message) {
-        val target = config ?: return
+        val target = if (message.shared) ChatConfig(false, "", "", "") else config ?: return
         // 没成功的消息不算上下文，剩下的总是一问一答，按双数截取。
-        val history = messages.filter { it.id != message.id && !it.waiting && it.failure == null }.takeLast(20).map { it.turn }
+        val history = if (message.shared) emptyList() else messages.filter { !it.shared && it.id != message.id && !it.waiting && it.failure == null }.takeLast(20).map { it.turn }
         change(message.id) { it.copy(waiting = true, failure = null) }
         val mine = ++ticket
         sending = true; revision++
@@ -562,7 +563,7 @@ class ChatSession {
                 if (words.isEmpty() && reply.drafts.isEmpty()) change(message.id) { it.copy(waiting = false, failure = "没有收到内容，请重试。") }
                 else {
                     change(message.id) { it.copy(waiting = false, jpeg = null) }
-                    messages = messages + Message(false, words, drafts = reply.drafts)
+                    messages = messages + Message(false, words, shared = message.shared, drafts = reply.drafts)
                 }
             } catch (e: Exception) {
                 if (mine != ticket) { if (e is CancellationException) throw e; return@launch }
@@ -572,16 +573,20 @@ class ChatSession {
         }
     }
 
-    fun dropPhoto() { photoTicket++; photo = null; loadingPhoto = false; photoError = null }
-    fun load(model: MoneyModel, resolver: ContentResolver, uri: Uri, temporary: File? = null) {
+    fun dropPhoto() { photoTicket++; photo = null; sharedPhoto = false; loadingPhoto = false; photoError = null }
+    fun load(model: MoneyModel, resolver: ContentResolver, uri: Uri, temporary: File? = null, shared: Boolean = false) {
         dropPhoto()
+        sharedPhoto = shared
         loadingPhoto = true
         val mine = photoTicket
         model.viewModelScope.launch {
             val picked = withContext(Dispatchers.IO) { try { readPhoto(resolver, uri) } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null } finally { temporary?.delete() } }
             if (mine != photoTicket) return@launch
             loadingPhoto = false
-            if (picked != null) photo = picked else photoError = "没有读出这张图片，请换一张。"
+            if (picked != null) photo = picked else {
+                sharedPhoto = false
+                photoError = "没有读出这张图片，请换一张。"
+            }
         }
     }
 }

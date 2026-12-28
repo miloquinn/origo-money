@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_bookkeeping_desc">仅在你勾选的支付应用内本机识别付款成功、转账、发红包与退款详情，弹出记账确认卡片。不读取密码框，不上传页面文字，不自动保存。</string>
+</resources>

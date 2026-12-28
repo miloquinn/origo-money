@@ -90,7 +90,8 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         entrance=AccountForm(AccountTask.Login);origoEntrance=OrigoForm()
         tokens.write(null)
         check(prefs.edit().putString("server",root).commit()){"无法保存地址"}
-        session++; pendingBill=null
+        session++; pendingBill=null; pendingScreenshot=null
+        AutoBookkeeping.onSessionChanged(app)
         serverAddress=root;tokens=tokenStore(root);tokens.write(null);api=Api(tokens,root+"/api",installs.of(root));phase=Phase.Login("")
     }
 
@@ -136,6 +137,8 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
 
     private var accountJob = 0
     private var pendingBill: Uri? = null
+    private var pendingScreenshot: Uri? = null
+    private var pendingAutoDraftOpen = false
     private var newest: Deferred<Boolean>? = null
     private var generation = 0
     var session = 0; private set
@@ -148,12 +151,35 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
 
     val lastMonth get() = maxOf(Day.thisMonth, entries.maxOfOrNull { it.fields.month } ?: "")
 
-    init { boot() }
+    init {
+        registerAutoBookkeepingHooks()
+        boot()
+    }
+    private fun registerAutoBookkeepingHooks() {
+        AutoBookkeeping.onEntrySaved = {
+            if (phase == Phase.Ready && book.id == Book.Personal.id) viewModelScope.launch { refresh() }
+        }
+        AutoBookkeeping.merchantCategoryLookup = { merchant, kind ->
+            if (phase == Phase.Ready && book.id == Book.Personal.id) {
+                entries.newestFirst().firstOrNull { it.fields.merchant == merchant && it.fields.kind == kind }?.fields?.category
+            } else null
+        }
+        AutoBookkeeping.categoryIconsProvider = {
+            if (phase == Phase.Ready && book.id == Book.Personal.id) icons else emptyMap()
+        }
+    }
+    override fun onCleared() {
+        AutoBookkeeping.onEntrySaved = null
+        AutoBookkeeping.merchantCategoryLookup = null
+        AutoBookkeeping.categoryIconsProvider = null
+        super.onCleared()
+    }
     fun boot() {
         phase = Phase.Boot
         val ticket = session
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { tokens.read() } == null) { phase = Phase.Login(null); return@launch }
+            if (withContext(Dispatchers.IO) { tokens.read() } == null) { AutoBookkeeping.markSessionPresent(false); phase = Phase.Login(if (pendingScreenshot != null) "请登录后重新分享截图" else null); pendingScreenshot = null; return@launch }
+            AutoBookkeeping.markSessionPresent(true)
             try {
                 val found = api.session()
                 if (ticket != session) return@launch
@@ -220,12 +246,17 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         if (phase != Phase.Ready) {
             phase = Phase.Ready
             pendingBill?.let { pendingBill = null; openBill(it) }
+            pendingScreenshot?.let { pendingScreenshot = null; openScreenshot(it) }
+            if (pendingAutoDraftOpen) {
+                pendingAutoDraftOpen = false
+                consumeAutoDraft()
+            }
         }
         editor?.sync()
     }
     private fun fail(e: ApiError) {
         if (expired(e)) return
-        if (phase == Phase.Ready) stale = "没有刷新成功，正在显示 $syncedAt 的内容。" else phase = Phase.Failed(e.message)
+        if (phase == Phase.Ready) stale = "没有刷新成功，正在显示 $syncedAt 的内容。" else { pendingScreenshot = null; phase = Phase.Failed(e.message) }
     }
     /** 当前会话失效就清空并回到登录页。改密前发出的旧请求也会得到 401，那不算。 */
     fun expired(e: ApiError): Boolean {
@@ -249,6 +280,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     /** 账号之间不共用任何状态。递增的序号让仍在途中的旧响应全部作废。 */
     private fun wipe() {
         discardChat()
+        AutoBookkeeping.onSessionChanged(app)
         session++; generation++; accountJob++; booksJob++; iconsJob++; icons = emptyMap()
         newest = null; syncing = false
         book = Book.Personal; books = listOf(Book.Personal); picker = null
@@ -258,6 +290,8 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         editor = null; entries = emptyList(); stale = null; syncedAt = ""; filter = Filter(); toast = null
         page = Page.Overview; month = Day.thisMonth; seenMonth = month
         pendingBill = null
+        pendingScreenshot = null
+        pendingAutoDraftOpen = false
         resetImport()
     }
 
@@ -342,7 +376,9 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
             phase = Phase.Boot
         }
         tokens.write(auth.token)
+        AutoBookkeeping.markSessionPresent(true)
         user = auth.user; recoveryCode = auth.recoveryCode
+        registerAutoBookkeepingHooks()
         viewModelScope.launch { refresh() }
     }
     fun loadAccount() {
@@ -543,6 +579,48 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     fun edit(entry: Entry) { editor = Editor(this, entry) }
     fun show(value: String) { month = value; filter = filter.copy(day = null) }
     fun openLedger(next: Filter) { filter = next; page = Page.Ledger }
+
+    fun consumeAutoDraft() {
+        if (phase == Phase.Boot) {
+            pendingAutoDraftOpen = true
+            return
+        }
+        if (phase != Phase.Ready) return
+        if (!AutoBookkeeping.hasFreshDraft()) return
+        if (editor != null || picker != null || form != null || page == Page.Import) {
+            toast = "请先处理当前内容，再编辑识别结果"
+            return
+        }
+        val draft = AutoBookkeeping.consumeDraft() ?: return
+        editor = Editor(this, null).apply {
+            kind = draft.kind
+            amount = Money.input(draft.cents)
+            merchant = draft.merchant
+            category = draft.category
+            note = draft.note
+            requestId = draft.requestId
+            time = runCatching { Day.parse(draft.time) }.getOrElse { Day.now() }
+        }
+        if (book.id != Book.Personal.id) toast = "当前为${book.name}，保存前请确认账本"
+    }
+
+    fun openScreenshot(uri: Uri) {
+        when (phase) {
+            Phase.Boot -> if (pendingBill == null && pendingScreenshot == null) pendingScreenshot = uri
+            is Phase.Login -> phase = Phase.Login("请登录后重新分享截图")
+            is Phase.Failed -> pendingScreenshot = null
+            Phase.Ready -> {
+                val chat = chatSession
+                if (editor != null || picker != null || form != null || page == Page.Import ||
+                    chat.loadingPhoto || chat.photo != null || chat.sending || chat.text.text.isNotBlank()) {
+                    toast = "请先处理当前内容，再分享截图"
+                    return
+                }
+                page = Page.Chat
+                chat.load(this, getApplication<Application>().contentResolver, uri, shared = true)
+            }
+        }
+    }
 
     /* 导入 */
     fun resetImport() { importJob++; bill = null; importing = ImportStage.Pick }

@@ -434,3 +434,38 @@ def test_shortcut_requires_explicit_https_model(clients, monkeypatch):
             },
         ).is_success
     http.assert_not_called()
+
+
+def test_partial_refund_preview_only(clients):
+    c, s, _ = clients
+    text = "示例商店\n−12.00\n退款记录\n已退款￥1.57\n2026年3月8日 02:33:55\n当前状态 已退款(¥1.57)\n支付时间 2026年3月7日 19:36:20\n商户单号 1234567890123456"
+
+    def check(raw):
+        r = s.post("/api/shortcut", json={"text": raw, "request_id": "refund_1"})
+        assert r.status_code == 422
+        return r.json()["message"]
+
+    assert "净支出 ¥10.43" in check(text)
+    assert "净支出 ¥0.00" in check(text.replace("1.57", "12.00"))
+
+    def drafts(raw):
+        r = c.post("/api/assistant", json={"text": "", "ocr": raw})
+        assert r.status_code == 200 and "1234567890123456" not in r.text
+        return r.json()["drafts"]
+
+    assert [(x["kind"], x["amount"], x["date"]) for x in drafts(text)] == [
+        ("expense", "12.00", "2026-03-07 19:36"),
+        ("refund", "1.57", "2026-03-08 02:33"),
+    ]
+    for raw in (
+        text.replace("1.57", "15.00"),
+        text.replace("¥1.57", "¥1.56"),
+        text.replace("已退款", "退款中"),
+        text + "\n−10.00",
+        text.replace("2026年3月8日", "无日期"),
+        text.replace("2026年3月8日", "订单完成时间 2026年3月8日"),
+        text + "\n退款记录 已退款¥1.57",
+    ):
+        assert not drafts(raw)
+        check(raw)
+    assert not c.get(path).json()

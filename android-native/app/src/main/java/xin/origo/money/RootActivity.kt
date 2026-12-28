@@ -103,10 +103,23 @@ class RootActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
 
     private fun receive(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        @Suppress("DEPRECATION")
-        val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        if (uri?.scheme == "content") model.openBill(uri)
+        if (intent == null) return
+        if (intent.getBooleanExtra(AutoBookkeeping.EXTRA_AUTO_DRAFT, false)) {
+            intent.removeExtra(AutoBookkeeping.EXTRA_AUTO_DRAFT)
+            model.consumeAutoDraft()
+            return
+        }
+        if (intent.action != Intent.ACTION_SEND) return
+        val uri = runCatching {
+            val clip = intent.clipData
+            if (clip != null && clip.itemCount != 1) return
+            @Suppress("DEPRECATION")
+            val stream: Uri? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            stream ?: clip?.getItemAt(0)?.uri
+        }.getOrNull() ?: return
+        if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.authority?.substringAfterLast('@') == "$packageName.chat.camera") return
+        if (intent.type?.startsWith("image/") == true) model.openScreenshot(uri)
+        else model.openBill(uri)
     }
 }
 

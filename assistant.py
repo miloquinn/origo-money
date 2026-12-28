@@ -42,7 +42,104 @@ def moment(text, now):
     return now - timedelta(days=2 if "前天" in text else 1 if "昨天" in text else 0)
 
 
+# Only reconcile a single, completed refund. The status often repeats its value.
+_DETAIL_DATE = (
+    r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s*(\d{1,2}):(\d\d)(?::(\d\d))?(?!\d)"
+)
+_DETAIL_AMOUNT = r"(\d{1,9}(?:,\d{3})*(?:\.\d{1,2})?)(?![\d.,])"
+
+
+def refund_detail(raw):
+    text = raw.translate(str.maketrans("−－￥，：（）", "--¥,:()"))
+    if not re.search("退款|退回", text):
+        return None
+    if not re.search("已退款|退款成功", text) or re.search(
+        "退款中|退款失败|已撤销|待退款|退款申请中|支付失败|转账|退给客户", text
+    ):
+        return answer("退款状态待核对，未记账。请在记元中核对交易详情。")
+    unclear = answer("检测到退款，未记账。请核对原付款和每笔退款。")
+    prices = list(
+        re.finditer(
+            r"(?m)^[ \t]*-[ \t]*¥?[ \t]*" + _DETAIL_AMOUNT + r"[ \t]*元?[ \t]*$", text
+        )
+    )
+    refunds = re.findall(r"(?:已退款|退款成功)\s*[:(]?\s*¥?\s*" + _DETAIL_AMOUNT, text)
+    if (
+        len(prices) != 1
+        or not refunds
+        or len(refunds) > 2
+        or (
+            len(refunds) == 2
+            and not re.search(r"当前状态\s*:?\s*(?:已退款|退款成功)", text)
+        )
+        or text.count("退款记录") > 1
+    ):
+        return unclear
+
+    def dates(label):
+        return [
+            datetime(*map(int, m.groups(default="0")))
+            for m in re.finditer(label + r"\s*:?\s*" + _DETAIL_DATE, text)
+        ]
+
+    try:
+        paid = money(prices[0][1])
+        (returned,) = {money(v) for v in refunds}
+        (original,) = dates(r"(?:支付时间|付款时间|交易时间)")
+    except ValueError:
+        return unclear
+    if not 0 < returned <= paid:
+        return unclear
+    message = f"付款 ¥{decimal(paid)}，已退 ¥{decimal(returned)}，净支出 ¥{decimal(paid - returned)}。"
+    # A completion or order timestamp elsewhere is not a refund timestamp.
+    block = re.search(
+        r"退款记录\s*[:>]?\s*(?:已退款|退款成功)\s*[:(]?\s*¥?\s*"
+        + _DETAIL_AMOUNT
+        + r"\s*元?\s*\)?\s*[>›〉]?\s*(?:退款时间\s*:?\s*)?"
+        + _DETAIL_DATE,
+        text,
+    )
+    if not block or len(re.findall(_DETAIL_DATE, text)) != 2:
+        return answer(message + "请核对退款时间。")
+    try:
+        refunded = datetime(*map(int, block.groups(default="0")[1:]))
+    except ValueError:
+        return answer(message + "请核对退款时间。")
+    if refunded < original:
+        return answer(message + "请核对退款时间。")
+    title = text[: prices[0].start()].strip().splitlines()
+    name = title[-1].strip() if title else ""
+    if (
+        not name
+        or len(name) > 60
+        or re.search(r"支付时间|退款|交易单号|\d{6}|¥|:", name)
+    ):
+        return answer(message + "请核对商户。")
+
+    def draft(kind, cents, stamp, category):
+        return {
+            "kind": kind,
+            "amount": decimal(cents),
+            "date": stamp.strftime("%Y-%m-%d %H:%M"),
+            "merchant": name,
+            "category": category,
+            "note": "【待核对】退款详情",
+        }
+
+    return answer(
+        message + "原付款已入账时，只保存退款。",
+        [
+            draft(
+                "expense", paid, original, "充电出行" if "充电桩" in text else "其他"
+            ),
+            draft("refund", returned, refunded, "退款"),
+        ],
+    )
+
+
 def parse(q, now, company):
+    if q.ocr and (detail := refund_detail(q.ocr)):
+        return detail
     text = (q.ocr or q.text).strip().replace("，", ",").replace("−", "-")
     if re.search(
         "待支付|支付失败|付款失败|交易失败|已撤销|交易关闭|未支付|待收款|退款中|未付款|已取消",

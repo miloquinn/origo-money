@@ -101,6 +101,7 @@ private struct IdentityFields: View {
 /// 只显示这一次的码。只留在内存，关闭即清除。
 private struct SecretView: View {
     let title: String, code: String, copy: String, intro: String, note: String
+    var template: URL? = nil
     let close: () -> Void
     var body: some View {
         Form {
@@ -110,6 +111,11 @@ private struct SecretView: View {
                 CopyButton(title: copy, done: "已复制，5 分钟后清除") {
                     // 只留在本机剪贴板，不经通用剪贴板同步。
                     UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(300)])
+                }
+                if let template {
+                    ShareLink(item: template, preview: SharePreview("付款记账")) {
+                        SettingRow("保存付款记账模板", icon: "square.and.arrow.up")
+                    }
                 }
             } header: {
                 Text(intro).font(.body).foregroundStyle(Color.quiet).textCase(nil).padding(.bottom, 8)
@@ -379,7 +385,7 @@ private struct ShortcutPage: View {
                     if status == nil { ProgressView().controlSize(.small) }
                 }
                 SettingRow("记入", icon: "book.closed", value: personal)
-                if let deviceId {
+                if store.api.shortcutTemplate == nil, let deviceId {
                     Button {
                         UIPasteboard.general.string = String(deviceId)
                         store.toast = "已复制本机编号"
@@ -391,11 +397,11 @@ private struct ShortcutPage: View {
                     Text(error).foregroundStyle(Color.danger)
                     Button("重试", action: reload)
                 }
-            } footer: { Text("在付款成功页运行，识别截图里的文字并记账。只上传文字，只记个人账本。") }
+            } footer: { Text("付款成功时轻点背面。只发送截图文字，退款先核对。") }
                 .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
             if store.needsSetup { SetupFirst() } else { setup }
             Section {
-                Guide(title: "配置步骤", icon: "list.number", steps: steps)
+                if store.api.shortcutTemplate == nil { Guide(title: "手动配置", icon: "list.number", steps: steps) }
                 Guide(title: "轻点背面记账", icon: "hand.tap", steps: [
                     "在 iPhone 打开“设置 → 辅助功能 → 触控 → 轻点背面”。",
                     "选“轻点两下”，再选“付款记账”。",
@@ -404,6 +410,10 @@ private struct ShortcutPage: View {
             }.listRowBackground(Color.card).listRowSeparatorTint(.hairline)
             if enabled == true, !store.needsSetup {
                 Section {
+                    if store.api.shortcutTemplate != nil {
+                        Button { sheet = .rotate } label: { SettingRow("更换配置码", icon: "key") }
+                            .disabled(deviceId == nil)
+                    }
                     Button(role: .destructive) { sheet = .stop } label: { Text("停用快捷指令").foregroundStyle(Color.danger) }
                 } footer: { if store.origoAccount { Text("在元知修改密码不会停用专用码，需要在这里停用。") } }
                     .listRowBackground(Color.card)
@@ -411,19 +421,24 @@ private struct ShortcutPage: View {
         }
         .ledgerList().listSectionSpacing(20).navigationTitle("快捷指令").navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reload)
-        .sheet(item: $sheet, onDismiss: reload) { ShortcutSheet(kind: $0) }
+        .sheet(item: $sheet, onDismiss: reload) { ShortcutSheet(kind: $0, device: store.api.shortcutTemplate == nil ? nil : deviceId) }
     }
 
     @ViewBuilder private var setup: some View {
         Section {
             if let template = store.api.shortcutTemplate {
-                ShareLink(item: template, preview: SharePreview("付款记账")) { SettingRow("保存官方模板", icon: "square.and.arrow.up") }
+                if enabled == false {
+                    Button { sheet = .create } label: { SettingRow("配置付款记账", icon: "wand.and.stars") }
+                        .disabled(deviceId == nil)
+                } else if enabled == true {
+                    ShareLink(item: template, preview: SharePreview("付款记账")) { SettingRow("保存付款记账模板", icon: "square.and.arrow.up") }
+                }
             } else {
                 AddressRows(title: "记账地址", url: store.api.shortcutURL)
+                Button { sheet = enabled == true ? .rotate : .create } label: {
+                    SettingRow(enabled == true ? "轮换专用码" : "生成专用码", icon: "key")
+                }.disabled(enabled == nil)
             }
-            Button { sheet = enabled == true ? .rotate : .create } label: {
-                SettingRow(enabled == true ? "轮换专用码" : "生成专用码", icon: "key")
-            }.disabled(enabled == nil)
             Button {
                 openURL(URL(string: "shortcuts://")!) { if !$0 { store.toast = "没有打开快捷指令，请确认已安装。" } }
             } label: {
@@ -433,19 +448,15 @@ private struct ShortcutPage: View {
                 }.contentShape(.rect)
             }
         } footer: {
-            Text(store.api.shortcutTemplate == nil ? "当前服务器不提供官方模板，请按配置步骤自己创建。" : "模板请选“存储到文件”，再到“文件”App 里打开。")
+            if store.api.shortcutTemplate != nil, enabled == true {
+                Text("已安装的指令可继续用。新模板只需粘贴一次配置码。")
+            }
         }
         .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
     }
 
     private var steps: [String] {
-        store.api.shortcutTemplate != nil ? [
-            "点“保存官方模板”，选“存储到文件”。",
-            "复制已有专用码，或生成新码。轮换后旧码立即失效。",
-            "在“文件”里打开“付款记账”，添加时粘贴专用码并填入上方本机编号。",
-            "在付款成功页运行一次，按提示允许权限。",
-            "轮换后，编辑“付款记账”，把“文本”里的旧码换成新码。"
-        ] : [
+        [
             "在快捷指令 App 新建“付款记账”，依次添加“截屏”和“从图像中提取文本”。",
             "添加“获取 URL 内容”，填入记账地址，方法选 POST。",
             "添加头部 Authorization，值为 Bearer 加空格和专用码。",
@@ -461,6 +472,7 @@ private struct ShortcutPage: View {
 
 private struct ShortcutSheet: View {
     let kind: ShortcutAction
+    let device: Int?
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
@@ -474,9 +486,15 @@ private struct ShortcutSheet: View {
     var body: some View {
         NavigationStack {
             if let secret {
-                SecretView(title: "保存专用码", code: secret, copy: "复制专用码",
-                           intro: "把专用码填进“付款记账”快捷指令。只显示这一次。",
-                           note: "不要转发已经填好专用码的快捷指令。丢失后可以轮换。") { dismiss() }
+                if let device, let template = store.api.shortcutTemplate {
+                    SecretView(title: "添加付款记账", code: secret + "." + String(device), copy: "复制配置码",
+                               intro: "复制配置码，保存模板到“文件”。打开模板，粘贴一次即可。",
+                               note: "已包含本机编号。配置码只显示这一次，请勿转发。", template: template) { dismiss() }
+                } else {
+                    SecretView(title: "保存专用码", code: secret, copy: "复制专用码",
+                               intro: "把专用码填进“付款记账”快捷指令。只显示这一次。",
+                               note: "请勿转发已配置的快捷指令。") { dismiss() }
+                }
             } else {
                 AccountForm(title: kind.title, action: kind.action, note: kind.note, job: job, submit: submit) {
                     IdentityFields(origo: store.origoAccount, password: $password, code: $code, focus: $focus, tried: tried, submit: submit)
