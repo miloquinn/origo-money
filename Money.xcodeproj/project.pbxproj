@@ -1,0 +1,418 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		4B0BD2E58B3516B37A0902C4 /* Stats.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096567A942A3EC3B4B271138 /* Stats.swift */; };
+		4B9033E7745CDE7C3F895E2B /* Year.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BC9EE0C0C5D57A9288613C2 /* Year.swift */; };
+		52858F48E8B9514176F9D8D7 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FFB50DF646B5A0B327CAA4E /* ChatView.swift */; };
+		5B5D1B6B2207FDB66B35E01F /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF76DA1BFB8D3FFAAF3C505A /* AccountView.swift */; };
+		5F4FFEB44294340071DD0751 /* CategoryPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA49B11C324FD9C0A482A55B /* CategoryPicker.swift */; };
+		5F92A9FF15B608E13D715D08 /* Receivable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66B9F9335F6BE5F7E1829525 /* Receivable.swift */; };
+		6A21DDE8499AE4A313908A8D /* IconPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716114C094562A0741AD0DC9 /* IconPicker.swift */; };
+		6FD045625500230221B72AB3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 87E16F99739DDB0AD9860A41 /* Assets.xcassets */; };
+		74CB98CCF9238DA9526FD7E6 /* ServiceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F85482A631DF7C5E84B888F /* ServiceView.swift */; };
+		7C3C1FC072459A3275576411 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9143BFB48770CB9830106EF0 /* Store.swift */; };
+		8DF5459E0383FEDF8D43ED05 /* Integration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D872DF8E3E46A58FBDC1B446 /* Integration.swift */; };
+		A8656BEDBDFB48EE1C33ABA4 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F04114003F0BB59798D5DBE /* SettingsView.swift */; };
+		A8A9792E402C42C804633F22 /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BB3DB587E29058352FE2560 /* API.swift */; };
+		AE0FB45D0C5EAA6AB75CFE50 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27C7BF6A20D92DCDCD7FA1CD /* Theme.swift */; };
+		AF751D1942115005006665CC /* LedgerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC6C1A94094EB50FB0B2C85 /* LedgerView.swift */; };
+		B7338C456A14AAF496E98712 /* MoneyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */; };
+		C65A3AFA46F5B1FA2CB2D9CF /* EditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175008897BA5599B7E30B9D1 /* EditorView.swift */; };
+		CCF22694AC3241DD9697F56F /* Ledger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68AC906FA36BF5DA9C758F1 /* Ledger.swift */; };
+		DE5BAADE8E83E16D57C59A86 /* AppIconHanzi.icon in Resources */ = {isa = PBXBuildFile; fileRef = 780A0249B034876A236B0E6A /* AppIconHanzi.icon */; };
+		E7A3772BA0885C67BC91C76B /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = BF9F425F9AC95DB5970F8771 /* AppIcon.icon */; };
+		F0BFF19B80B18F64D0696D65 /* CategoryIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5C8387942A309F3BE69326 /* CategoryIcons.swift */; };
+		F37CBA95623AE66E30EB053A /* StatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3E2FC1E8C850EA075CFA05F /* StatsView.swift */; };
+		F455A1A7D04CEEECAA2955EC /* AutomationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 332DFCF0F898BB1CF9EBBBE1 /* AutomationView.swift */; };
+		FCAC92E79FC862986850D2B8 /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F495E757C1F73D3B1E3A650A /* OverviewView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		096567A942A3EC3B4B271138 /* Stats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stats.swift; sourceTree = "<group>"; };
+		0BB3DB587E29058352FE2560 /* API.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
+		0F04114003F0BB59798D5DBE /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		175008897BA5599B7E30B9D1 /* EditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorView.swift; sourceTree = "<group>"; };
+		27C7BF6A20D92DCDCD7FA1CD /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		332DFCF0F898BB1CF9EBBBE1 /* AutomationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationView.swift; sourceTree = "<group>"; };
+		345EC4D445E39FDBB91C4EE2 /* Money.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Money.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4F85482A631DF7C5E84B888F /* ServiceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceView.swift; sourceTree = "<group>"; };
+		66B9F9335F6BE5F7E1829525 /* Receivable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Receivable.swift; sourceTree = "<group>"; };
+		6FFB50DF646B5A0B327CAA4E /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		716114C094562A0741AD0DC9 /* IconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconPicker.swift; sourceTree = "<group>"; };
+		780A0249B034876A236B0E6A /* AppIconHanzi.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIconHanzi.icon; sourceTree = "<group>"; };
+		7BC6C1A94094EB50FB0B2C85 /* LedgerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerView.swift; sourceTree = "<group>"; };
+		87E16F99739DDB0AD9860A41 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8BC9EE0C0C5D57A9288613C2 /* Year.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Year.swift; sourceTree = "<group>"; };
+		9143BFB48770CB9830106EF0 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
+		9F5C8387942A309F3BE69326 /* CategoryIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryIcons.swift; sourceTree = "<group>"; };
+		A68AC906FA36BF5DA9C758F1 /* Ledger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ledger.swift; sourceTree = "<group>"; };
+		AA49B11C324FD9C0A482A55B /* CategoryPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryPicker.swift; sourceTree = "<group>"; };
+		BF9F425F9AC95DB5970F8771 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		D3E2FC1E8C850EA075CFA05F /* StatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsView.swift; sourceTree = "<group>"; };
+		D872DF8E3E46A58FBDC1B446 /* Integration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration.swift; sourceTree = "<group>"; };
+		F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoneyApp.swift; sourceTree = "<group>"; };
+		F495E757C1F73D3B1E3A650A /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
+		FF76DA1BFB8D3FFAAF3C505A /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		34309B92A390B5C5680D5DC4 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				FF76DA1BFB8D3FFAAF3C505A /* AccountView.swift */,
+				0BB3DB587E29058352FE2560 /* API.swift */,
+				332DFCF0F898BB1CF9EBBBE1 /* AutomationView.swift */,
+				9F5C8387942A309F3BE69326 /* CategoryIcons.swift */,
+				AA49B11C324FD9C0A482A55B /* CategoryPicker.swift */,
+				6FFB50DF646B5A0B327CAA4E /* ChatView.swift */,
+				175008897BA5599B7E30B9D1 /* EditorView.swift */,
+				716114C094562A0741AD0DC9 /* IconPicker.swift */,
+				D872DF8E3E46A58FBDC1B446 /* Integration.swift */,
+				A68AC906FA36BF5DA9C758F1 /* Ledger.swift */,
+				7BC6C1A94094EB50FB0B2C85 /* LedgerView.swift */,
+				F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */,
+				F495E757C1F73D3B1E3A650A /* OverviewView.swift */,
+				66B9F9335F6BE5F7E1829525 /* Receivable.swift */,
+				4F85482A631DF7C5E84B888F /* ServiceView.swift */,
+				0F04114003F0BB59798D5DBE /* SettingsView.swift */,
+				096567A942A3EC3B4B271138 /* Stats.swift */,
+				D3E2FC1E8C850EA075CFA05F /* StatsView.swift */,
+				9143BFB48770CB9830106EF0 /* Store.swift */,
+				27C7BF6A20D92DCDCD7FA1CD /* Theme.swift */,
+				8BC9EE0C0C5D57A9288613C2 /* Year.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		F25C02A923E657A3377E36CC = {
+			isa = PBXGroup;
+			children = (
+				BF9F425F9AC95DB5970F8771 /* AppIcon.icon */,
+				780A0249B034876A236B0E6A /* AppIconHanzi.icon */,
+				87E16F99739DDB0AD9860A41 /* Assets.xcassets */,
+				34309B92A390B5C5680D5DC4 /* Sources */,
+				FB1ACF25A2DB1BFE0D391BAF /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FB1ACF25A2DB1BFE0D391BAF /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				345EC4D445E39FDBB91C4EE2 /* Money.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B8C6A626C604AC007179C33F /* Money */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 952124EAD56A5E7E92B0EB49 /* Build configuration list for PBXNativeTarget "Money" */;
+			buildPhases = (
+				DFC8B7F7C2E1A94ACE9AE309 /* Sources */,
+				90B83CBBBA6AA12FA5E41FBA /* Resources */,
+				452E9E56855E9E9545572EA7 /* 可选的付款记账模板 */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Money;
+			packageProductDependencies = (
+			);
+			productName = Money;
+			productReference = 345EC4D445E39FDBB91C4EE2 /* Money.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2DC60CA9F93EC9E2E24F90B6 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 65A1B8FB4E0F9C9618D2D030 /* Build configuration list for PBXProject "Money" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = F25C02A923E657A3377E36CC;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FB1ACF25A2DB1BFE0D391BAF /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B8C6A626C604AC007179C33F /* Money */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		90B83CBBBA6AA12FA5E41FBA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E7A3772BA0885C67BC91C76B /* AppIcon.icon in Resources */,
+				DE5BAADE8E83E16D57C59A86 /* AppIconHanzi.icon in Resources */,
+				6FD045625500230221B72AB3 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		452E9E56855E9E9545572EA7 /* 可选的付款记账模板 */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "可选的付款记账模板";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nsource=\"$SRCROOT/付款记账.shortcut\"\ntarget=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/付款记账.shortcut\"\nif [ \"$CONFIGURATION\" = Release ] && [ -s \"$source\" ]; then\n  cp \"$source\" \"$target\"\nelse\n  rm -f \"$target\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DFC8B7F7C2E1A94ACE9AE309 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A8A9792E402C42C804633F22 /* API.swift in Sources */,
+				5B5D1B6B2207FDB66B35E01F /* AccountView.swift in Sources */,
+				F455A1A7D04CEEECAA2955EC /* AutomationView.swift in Sources */,
+				F0BFF19B80B18F64D0696D65 /* CategoryIcons.swift in Sources */,
+				5F4FFEB44294340071DD0751 /* CategoryPicker.swift in Sources */,
+				52858F48E8B9514176F9D8D7 /* ChatView.swift in Sources */,
+				C65A3AFA46F5B1FA2CB2D9CF /* EditorView.swift in Sources */,
+				6A21DDE8499AE4A313908A8D /* IconPicker.swift in Sources */,
+				8DF5459E0383FEDF8D43ED05 /* Integration.swift in Sources */,
+				CCF22694AC3241DD9697F56F /* Ledger.swift in Sources */,
+				AF751D1942115005006665CC /* LedgerView.swift in Sources */,
+				B7338C456A14AAF496E98712 /* MoneyApp.swift in Sources */,
+				FCAC92E79FC862986850D2B8 /* OverviewView.swift in Sources */,
+				5F92A9FF15B608E13D715D08 /* Receivable.swift in Sources */,
+				74CB98CCF9238DA9526FD7E6 /* ServiceView.swift in Sources */,
+				A8656BEDBDFB48EE1C33ABA4 /* SettingsView.swift in Sources */,
+				4B0BD2E58B3516B37A0902C4 /* Stats.swift in Sources */,
+				F37CBA95623AE66E30EB053A /* StatsView.swift in Sources */,
+				7C3C1FC072459A3275576411 /* Store.swift in Sources */,
+				AE0FB45D0C5EAA6AB75CFE50 /* Theme.swift in Sources */,
+				4B9033E7745CDE7C3F895E2B /* Year.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0AE1A5E4735FA5F9A41500E9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 15;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.9.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		0DA7319A75C27A06C8F17398 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = AppIconHanzi;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = xin.origo.money;
+				PRODUCT_NAME = Money;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		508DAE7BF1BC1D67FFB55B73 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 15;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.9.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C4C6B98674A8C27E4B533FB5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = AppIconHanzi;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = xin.origo.money.debug;
+				PRODUCT_NAME = Money;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		65A1B8FB4E0F9C9618D2D030 /* Build configuration list for PBXProject "Money" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				508DAE7BF1BC1D67FFB55B73 /* Debug */,
+				0AE1A5E4735FA5F9A41500E9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		952124EAD56A5E7E92B0EB49 /* Build configuration list for PBXNativeTarget "Money" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4C6B98674A8C27E4B533FB5 /* Debug */,
+				0DA7319A75C27A06C8F17398 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 2DC60CA9F93EC9E2E24F90B6 /* Project object */;
+}
