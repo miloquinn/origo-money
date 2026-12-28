@@ -1,0 +1,480 @@
+import SwiftUI
+
+enum Page: Hashable { case overview, ledger, chat, settings, add }
+enum Route: Hashable { case bills, setup, account, profile, password, recovery }
+
+enum LedgerScope: Hashable { case month, year, all }
+
+struct LedgerFilter: Equatable {
+    var query = "", scope = LedgerScope.month
+    var kind: Kind?, category: String?, day: String?
+    var pending = false
+    var active: Bool { scope != .month || kind != nil || category != nil || day != nil || pending }
+
+    /// 待核对以外的条件，待核对笔数按它统计。
+    func covers(_ entry: Entry, month: String) -> Bool {
+        let inScope = switch scope {
+        case .month: entry.month == month
+        case .year: entry.year == String(month.prefix(4))
+        case .all: true
+        }
+        return inScope && (day == nil || entry.day == day) && (kind == nil || entry.kind == kind)
+            && (category == nil || entry.category == category) && entry.matches(query)
+    }
+    func title(_ month: String) -> String {
+        switch scope { case .month: Day.monthName(month); case .year: "\(month.prefix(4))年"; case .all: "全部月份" }
+    }
+}
+
+@MainActor @Observable
+final class Store {
+    enum Phase: Equatable { case boot, failed(String), login(String), ready }
+
+    private(set) var phase: Phase = .boot
+    var serverAddress = API.endpoint.deletingLastPathComponent().absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+    private(set) var api = API(token: Token.read())
+    private(set) var user: User?
+    private(set) var entries: [Entry] = []
+    /// 当前账本，entries 始终只属于它。只在内存里，不保存。
+    private(set) var book = Book.personal
+    private(set) var books = [Book.personal]
+    /// 当前账本里自选的分类图标：分类名 → 图标键。
+    private(set) var icons: [String: String] = [:]
+    private(set) var syncedAt = ""
+    private(set) var stale: String?
+    var month = Day.thisMonth
+    var page: Page = .overview
+    var filter = LedgerFilter()
+    var editor: EditorModel?
+    var incoming: IncomingFile?
+    var toast: String?
+    var path: [Route] = []
+    /// 只在内存里停留到用户确认已保存。
+    var recoveryCode: RecoveryCode?
+    /// 正在核对或等待确认导入的页面。换账本或换人后清空，旧页面的结果随之作废。
+    var importOwner: UUID?
+    /// 编辑页之外正在进行的写入：滑动删除和提交导入。
+    var writes = 0
+
+    private var booksJob = 0
+    /// 这个序号及更早发出的列表请求不再采用。
+    private var booksDone = 0
+    private var switchJob = 0
+    private var iconsJob = 0
+    private var newest: Task<Bool, Never>?
+    private var generation = 0
+    private(set) var session = 0
+    private var lastTry = Date.distantPast
+    private var seenMonth = Day.thisMonth
+
+    var monthEntries: [Entry] { entries.filter { $0.month == month } }
+    var lastMonth: String { max(Day.thisMonth, entries.map(\.month).max() ?? "") }
+
+    private static let welcome = "登录后查看你的流水。"
+
+    func boot() async {
+        guard api.token != nil else { phase = .login(Self.welcome); return }
+        phase = .boot
+        await refresh()
+    }
+
+    /// 登录、注册、开通、找回和改密都从这里换上新会话。
+    func enter(_ auth: Auth) async {
+        let same = phase == .ready && user?.id == auth.user.id
+        if same { session += 1; generation += 1; newest = nil; path = [] } else { reset(); phase = .boot }
+        let saved = Token.write(auth.token)
+        // 换人时 reset 已回到个人账本，同一个人改密则留在原账本。
+        api = API(token: auth.token, book: book.id)
+        user = auth.user
+        recoveryCode = auth.recoveryCode.map(RecoveryCode.init)
+        let ticket = session
+        await refresh()
+        if !saved, session == ticket { toast = "登录状态没有存下来，下次打开需要重新登录。" }
+    }
+    func apply(_ fresh: User) { if fresh.id == user?.id { user = fresh } }
+
+    func openSetup() { page = .settings; path = [.setup] }
+    func receive(_ file: IncomingFile) {
+        // 登录前打开的文件不留给接下来登录的人。
+        if case .login = phase { phase = .login("请先登录，再重新打开账单文件。"); return }
+        incoming = file; page = .settings
+        if path != [.bills] { path = [.bills] }
+    }
+
+    @discardableResult
+    func refresh(profile: Bool = false) async -> Bool {
+        generation += 1
+        lastTry = .now
+        let mine = generation, api = api, known = user
+        // 账本名字随刷新更新，读不到就保留现有名字，不影响流水。
+        let ticket = session
+        Task { if ticket == session { try? await loadBooks() } }
+        syncIcons()
+        let task = Task { () -> Bool in
+            do {
+                let person = if let known, !profile { known } else { try await api.user() }
+                let list = try await api.load()
+                guard mine == generation else { return await newest?.value ?? false }
+                if user == known { user = person }
+                accept(list)
+                return true
+            } catch {
+                guard mine == generation else { return await newest?.value ?? false }
+                fail(error)
+                return false
+            }
+        }
+        newest = task
+        return await task.value
+    }
+
+    /// 回到前台时静默刷新，几个事件叠在一起时只取一次。
+    func wake() async {
+        guard phase == .ready, Date.now.timeIntervalSince(lastTry) > 3 else { return }
+        await refresh()
+    }
+
+    private func accept(_ list: [Entry]) {
+        let current = Day.thisMonth
+        if month == seenMonth { month = current }
+        seenMonth = current
+        syncedAt = String(Day.text(.now).dropFirst(11).prefix(5))
+        stale = nil
+        if list != entries { withAnimation(phase == .ready ? .snappy : nil) { entries = list } }
+        if phase != .ready {
+            withAnimation { phase = .ready }
+        } else { editor?.sync() }
+    }
+
+    private func fail(_ error: Error) {
+        let e = error as? APIError
+        if e?.status == 401 { return unauthorized() }
+        let message = e?.message ?? "请检查网络后重试。"
+        switch phase {
+        case .ready: stale = "没有刷新成功，正在显示 \(syncedAt) 的内容。"
+        case .boot, .failed: phase = .failed(message)
+        case .login: phase = .login(message)
+        }
+    }
+
+    func unauthorized() {
+        reset()
+        withAnimation { phase = .login("登录已过期，请重新登录。") }
+    }
+    func logout() {
+        let old = api
+        reset()
+        withAnimation { phase = .login("已退出。" + Self.welcome) }
+        guard old.token != nil else { return }
+        // 本机先清空，服务端退出不影响界面。
+        let job = UIApplication.shared.beginBackgroundTask()
+        Task { try? await old.logout(); UIApplication.shared.endBackgroundTask(job) }
+    }
+    /// 清掉属于上一个会话的全部内容，在途请求凭 session 和 generation 作废。
+    private func reset() {
+        session += 1
+        generation += 1
+        newest = nil
+        Token.write(nil)
+        api = API(token: nil); user = nil; recoveryCode = nil
+        icons = [:]; iconsJob += 1
+        book = .personal; books = [.personal]; importOwner = nil; booksDone = booksJob; switchJob += 1
+        editor = nil; incoming = nil; toast = nil; entries = []; stale = nil; syncedAt = ""
+        filter = LedgerFilter(); path = []; page = .overview
+        month = Day.thisMonth; seenMonth = month; lastTry = .distantPast
+    }
+
+    // MARK: 账本
+
+    /// 编辑、核对账单和提交期间不换账本，返回原因。
+    var bookLock: String? {
+        if editor != nil || writes > 0 { return "正在编辑或提交，完成后再换账本。" }
+        if incoming != nil || (path.contains(.bills) && importOwner != nil) { return "导入还没有完成，请先完成或返回，再换账本。" }
+        return page == .overview ? nil : "请回到总览再换账本。"
+    }
+    /// 会话已变就丢弃结果，会话失效则回到登录页，两种情况都以取消结束。
+    private func current<T>(_ call: @MainActor () async throws -> T) async throws -> T {
+        let ticket = session
+        do {
+            let value = try await call()
+            guard ticket == session else { throw CancellationError() }
+            return value
+        } catch {
+            guard ticket == session else { throw CancellationError() }
+            if (error as? APIError)?.status == 401 { unauthorized(); throw CancellationError() }
+            throw error
+        }
+    }
+    func loadBooks() async throws {
+        booksJob += 1
+        let mine = booksJob, api = api
+        let list = try await current { try await api.books() }
+        guard mine > booksDone else { return }
+        booksDone = mine
+        books = list
+        if let now = list.first(where: { $0.id == book.id }) { book = now }
+    }
+    /// 随流水静默刷新图标，失败时沿用已有的。
+    private func syncIcons() {
+        iconsJob += 1
+        let mine = iconsJob, api = api
+        Task { if let fresh = try? await api.categories(), mine == iconsJob { icons = fresh } }
+    }
+    /// 新建分类或换图标，icon 为空表示取消自选。
+    func saveCategory(_ name: String, icon: String, in target: Book) async throws {
+        let api = api.with(book: target.id)
+        let fresh = try await current { try await api.saveCategory(name, icon: icon) }
+        // 更早发出的读取结果作废。
+        if target.id == book.id { iconsJob += 1; icons = fresh }
+    }
+    func createBook(name: String) async throws -> Book {
+        let api = api
+        let made = try await current { try await api.createBook(name: name) }
+        // 比新建更早发出的列表里没有它，作废。
+        booksDone = booksJob
+        books = books.filter { $0.id != made.id } + [made]
+        return made
+    }
+    /// 只换名字，当前账本、月份、筛选和草稿都不动。
+    func renameBook(_ target: Book, to name: String) async throws {
+        let api = api
+        let fresh = try await current { try await api.renameBook(target, to: name) }
+        guard fresh.id == target.id else { throw serviceError("账本返回的内容无法识别，请稍后重试。") }
+        // 改名完成前发出的列表可能还是旧名字，作废。
+        booksDone = booksJob
+        books = books.map { $0.id == fresh.id ? fresh : $0 }
+        if book.id == fresh.id { book = fresh }
+    }
+    /// 列表里这个账本现在的样子。
+    func latest(_ target: Book) -> Book { books.first { $0.id == target.id } ?? target }
+    /// 先取到目标账本的流水，再一起换上账本和内容。失败时原账本原样保留。
+    func open(_ target: Book) async throws {
+        if let bookLock { throw APIError(status: nil, message: bookLock) }
+        guard target.id != book.id else { return }
+        switchJob += 1
+        let mine = switchJob, next = api.with(book: target.id)
+        let list = try await current { try await next.load() }
+        guard mine == switchJob else { throw CancellationError() }
+        if let bookLock { throw APIError(status: nil, message: bookLock) }
+        // 旧账本还没回来的刷新全部作废，等它的调用者直接得到已完成。
+        generation += 1
+        newest = Task { true }
+        lastTry = .now
+        book = latest(target); api = api.with(book: target.id)
+        icons = [:]; syncIcons()
+        filter = LedgerFilter(); importOwner = nil; path.removeAll { $0 == .bills }
+        month = Day.thisMonth; seenMonth = month
+        accept(list)
+    }
+    /// 选择面板关闭后，还在途中的切换不再生效。
+    func cancelSwitch() { switchJob += 1 }
+
+    func selectServer(_ address:String) throws {
+        guard case .login = phase,api.token == nil else {throw serviceError("请先退出账号")}
+        let root=address.isEmpty ? API.standard.deletingLastPathComponent() : try ServiceURL.root(address)
+        let normalized=root.absoluteString.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        if normalized==serverAddress { return }
+        guard Token.write(nil) else {throw serviceError("无法移除旧凭证，请解锁后重试")}
+        UserDefaults.standard.set(address.isEmpty ? nil : normalized,forKey:"moneyServer")
+        session += 1; incoming=nil
+        api=API(token:nil); serverAddress=normalized;phase = .login("")
+    }
+    func compose() { editor = EditorModel(store: self) }
+    func edit(_ entry: Entry) { editor = EditorModel(store: self, entry: entry) }
+    func open(category: String) { filter = LedgerFilter(category: category); page = .ledger }
+    func open(day: String) { filter = LedgerFilter(day: day); page = .ledger }
+    func show(month: String) { withAnimation(.snappy) { self.month = month; filter.day = nil } }
+
+    func delete(_ entry: Entry) async {
+        let ticket = session
+        writes += 1
+        defer { writes -= 1 }
+        do {
+            try await api.delete(entry)
+            guard session == ticket else { return }
+            let ok = await refresh()
+            if session == ticket { toast = ok ? "已删除" : "已删除，列表暂未刷新" }
+        } catch let error as APIError {
+            guard session == ticket else { return }
+            if error.status == 401 { return unauthorized() }
+            let fresh = await refresh()
+            guard session == ticket else { return }
+            toast = fresh && !entries.contains { $0.id == entry.id } ? "已删除" : error.message
+        } catch { if session == ticket { toast = "没有删除，请重试。" } }
+    }
+}
+
+struct IncomingFile: Equatable { let name: String; let data: Data }
+
+/// 一次编辑。草稿跟着当前会话走，换人或过期就丢弃。
+@MainActor @Observable
+final class EditorModel: Identifiable {
+    enum Conflict: Equatable { case changed(Entry), deleted }
+    /// 等待用户核对的重复提示，连同当时提交的内容。
+    struct Duplicate { let notice: DuplicateNotice, fields: Fields }
+
+    var receivable=false
+    func receiveNow() {
+        guard receivable else {return}
+        receivable=false;kind = .income;date = .now
+        note=note.replacingOccurrences(of:"等待买家收货后打款",with:"已收款").replacingOccurrences(of:"待确认收款",with:"已收款")
+    }
+    var kind: Kind = .expense
+    var amount = ""
+    var merchant = ""
+    var category = ""
+    var note = ""
+    var date = Date.now
+    private(set) var base: Entry?
+    private(set) var conflict: Conflict?
+    private(set) var duplicate: Duplicate?
+    private(set) var busy = false
+    var error: String?
+    var tried = false
+
+    @ObservationIgnored private unowned let store: Store
+    @ObservationIgnored private var original: [String] = []
+    var requestID = UUID().uuidString
+    /// 打开时所在的账本，保存和删除只发往这里。
+    let book: Book
+    private var api: API { store.api.with(book: book.id) }
+
+    init(store: Store, entry: Entry? = nil) { self.store = store; book = store.book; fill(entry) }
+
+    private func fill(_ entry: Entry?) {
+        base = entry; conflict = nil; error = nil; tried = false
+        kind = entry?.kind ?? .expense
+        amount = entry.map { Money.input($0.cents) } ?? ""
+        merchant = entry?.merchant ?? ""; category = entry?.category ?? ""; note = entry?.note ?? ""
+        receivable=entry?.fields.receivable ?? false
+        if receivable {note=String(note.dropFirst(Fields.dueMark.count))}
+        date = entry.map { Day.date($0.time) } ?? .now
+        original = raw
+    }
+    private var raw: [String] { [String(receivable), kind.rawValue, amount, merchant, category, note, String(Day.text(date).prefix(16))] }
+    var dirty: Bool { raw != original }
+
+    var pending: Bool { base != nil && note.hasPrefix(Fields.pendingMark) }
+    var reviewed: Bool { base?.fields.pending == true && !note.hasPrefix(Fields.pendingMark) }
+    /// 只改草稿，保存才写入账本。
+    func markReviewed() { if pending { note = String(note.dropFirst(Fields.pendingMark.count)) } }
+
+    var amountError: String? { Money.parse(amount) == nil ? (amount.isEmpty ? "请填写金额" : "金额需大于 0，最多两位小数") : nil }
+    var merchantError: String? { trim(merchant).isEmpty ? "请填写商家或对象" : trim(merchant).unicodeScalars.count > 120 ? "最多 120 个字" : nil }
+    var categoryError: String? { trim(category).isEmpty ? "请选择或填写分类" : trim(category).unicodeScalars.count > 32 ? "最多 32 个字" : nil }
+    var noteError: String? { trim(note).unicodeScalars.count > (receivable ? 495 : 500) ? "备注最多 500 个字" : nil }
+    private func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var fields: Fields {
+        // 控件只到分钟，时间没改就保留原来的秒。
+        var time = String(Day.text(date).prefix(16))
+        if let old = base?.time, old.hasPrefix(time) { time = old } else { time += ":00" }
+        return Fields(time: time, kind: receivable ? .transfer : kind, cents: Money.parse(amount) ?? 0, merchant: trim(merchant), category: trim(category), note: (receivable ? Fields.dueMark : "") + trim(note))
+    }
+
+    /// 新建后还没记过账的分类，各类型里都能选到。
+    var unusedCategories: [String] {
+        let used = Set(store.entries.map(\.category))
+        return store.icons.keys.filter { !used.contains($0) }.sorted()
+    }
+    func saveCategory(_ name: String, icon: String) async throws { try await store.saveCategory(name, icon: icon, in: book) }
+    func notify(_ text: String) { store.toast = text }
+    /// 可选分类：常用的在前，正在用的一定列出。
+    var categories: [String] {
+        let counts = Dictionary(grouping: store.entries.filter { $0.kind == kind }, by: \.category).mapValues(\.count)
+        let used = counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
+        let presets = book.id == 0 ? kind.presets : kind == .income ? ["主营业务收入","其他收入"] : kind == .expense ? ["服务器与算力","管理费用","财务费用"] : kind.presets
+        let known = used + presets.filter { !used.contains($0) }
+        let all = known + unusedCategories.filter { !known.contains($0) }, current = trim(category)
+        return current.isEmpty || all.contains(current) ? all : all + [current]
+    }
+    /// 同一商家沿用最近一次的分类，已经填过就不动。
+    func suggestCategory() {
+        guard category.isEmpty else { return }
+        let name = trim(merchant)
+        if let hit = store.entries.newestFirst.first(where: { $0.merchant == name && $0.kind == kind }) { category = hit.category }
+    }
+
+    private var latest: Entry? { base.flatMap { b in store.entries.first { $0.id == b.id } } }
+
+    /// 后台刷新后核对：没动过就跟上最新，动过就提示冲突。
+    func sync() {
+        guard !busy, let base else { return }
+        guard let now = latest else { conflict = .deleted; return }
+        if now.version == base.version { conflict = nil } else if dirty { conflict = .changed(now) } else { fill(now) }
+    }
+    func useLatest() { if case .changed(let now) = conflict { fill(now) } }
+    func overwrite() async { if case .changed(let now) = conflict { base = now; conflict = nil; await save(force: true) } }
+    func saveAsNew() async { base = nil; conflict = nil; await save() }
+
+    /// 回到编辑器，草稿不变。这次的确认随之作废。
+    func cancelDuplicate() { if !busy { duplicate = nil } }
+    /// 确认只用于用户看到的那份内容，改过就要重新核对。
+    func keepBoth() async {
+        guard !busy, let duplicate else { return }
+        guard base == nil, fields == duplicate.fields else {
+            self.duplicate = nil; error = "内容已修改，请重新保存。"
+            return
+        }
+        await save(confirmed: duplicate.notice.confirmation)
+    }
+
+    func save(force: Bool = false, confirmed: String? = nil) async {
+        tried = true
+        guard !busy, conflict == nil, amountError == nil, merchantError == nil, categoryError == nil, noteError == nil else { return }
+        if base != nil, !dirty, !force { store.editor = nil; return }
+        let data = fields, isNew = base == nil
+        busy = true; error = nil
+        let ticket = store.session
+        defer { busy = false }
+        do {
+            if let base { try await api.update(base, data) } else {
+                // 响应丢失后即使修改草稿仍用原号，由服务端确认是否已入账。
+                try await api.create(data, requestID: requestID, confirmed: confirmed)
+            }
+        } catch {
+            guard ticket == store.session else { return }
+            guard let e = error as? APIError else { duplicate = nil; self.error = "没有保存，请重试。"; return }
+            if e.status == 401 { busy = false; return store.unauthorized() }
+            if isNew, let notice = e.duplicate { duplicate = Duplicate(notice: notice, fields: data); return }
+            duplicate = nil
+            let fresh = await store.refresh()
+            guard ticket == store.session, store.phase == .ready else { return }
+            if let base, fresh {
+                guard let now = latest else { conflict = .deleted; return }
+                if now.version != base.version, now.fields != data { conflict = .changed(now); return }
+                if now.version == base.version { self.error = e.message; return }
+            } else { self.error = e.message; return }
+        }
+        guard ticket == store.session else { return }
+        duplicate = nil
+        if isNew { store.month = data.month }
+        store.editor = nil
+        let ok = await store.refresh()
+        guard ticket == store.session else { return }
+        store.toast = !ok ? "已保存，列表暂未刷新" : isNew ? "已记入\(Day.monthName(data.month))" : "已保存"
+    }
+
+    func delete() async {
+        guard let base, !busy else { return }
+        busy = true
+        let ticket = store.session
+        defer { busy = false }
+        do { try await api.delete(base) } catch {
+            guard ticket == store.session else { return }
+            let e = error as? APIError
+            if e?.status == 401 { busy = false; return store.unauthorized() }
+            let fresh = await store.refresh()
+            guard ticket == store.session, store.phase == .ready else { return }
+            if !fresh || latest != nil {
+                if let now = latest, now.version != base.version { conflict = .changed(now) } else { self.error = e?.message ?? "没有删除，请重试。" }
+                return
+            }
+        }
+        guard ticket == store.session else { return }
+        store.editor = nil
+        let ok = await store.refresh()
+        guard ticket == store.session else { return }
+        store.toast = ok ? "已删除" : "已删除，列表暂未刷新"
+    }
+}
