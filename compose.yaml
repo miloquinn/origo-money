@@ -1,0 +1,16 @@
+services:
+  money:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MONEY_PORT:-4296}:4296"
+    volumes:
+      - ledger:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  ledger:

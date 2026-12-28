@@ -1,0 +1,17 @@
+**
+!requirements.txt
+!accounts.py
+!agent_api.py
+!assistant.py
+!books.py
+!dialogue.py
+!ledger.py
+!money_mcp.py
+!server.py
+!web/
+web/**
+!web/*.css
+!web/*.js
+!web/*.png
+!web/*.svg
+!web/index.html

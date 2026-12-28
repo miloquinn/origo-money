@@ -1,0 +1,29 @@
+# Separate checkouts, never submodules.
+/android-native/
+/ios-native/
+/deploy/
+# Local state and historical prototypes
+/.local-archive/
+/data/
+/out/
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/
+.env*
+*.sqlite*
+*.db*
+*.log
+*.key
+*.pem
+*.p12
+*.jks
+*.csv
+*.xlsx
+*.zip
+*.shortcut
+*recovery*.txt

@@ -1,0 +1,15 @@
+/* 由 design/categories.py 生成，不要手改。 */
+.cat-icon[data-tone="clay"] { --cat-ink: #a04526; --cat-soft: #f6e6dd; }
+.cat-icon[data-tone="ochre"] { --cat-ink: #7a5a12; --cat-soft: #f5ebd0; }
+.cat-icon[data-tone="sage"] { --cat-ink: #4f6b3c; --cat-soft: #e6eddc; }
+.cat-icon[data-tone="teal"] { --cat-ink: #2f6b66; --cat-soft: #dcece9; }
+.cat-icon[data-tone="blue"] { --cat-ink: #3f6383; --cat-soft: #e0e9f1; }
+.cat-icon[data-tone="plum"] { --cat-ink: #7c4a6b; --cat-soft: #f2e4ec; }
+.cat-icon[data-tone="plain"] { --cat-ink: #69665d; --cat-soft: #efede4; }
+[data-theme="dark"] .cat-icon[data-tone="clay"] { --cat-ink: #eb9d82; --cat-soft: #4a332a; }
+[data-theme="dark"] .cat-icon[data-tone="ochre"] { --cat-ink: #e0be78; --cat-soft: #423820; }
+[data-theme="dark"] .cat-icon[data-tone="sage"] { --cat-ink: #a9c08f; --cat-soft: #333d2b; }
+[data-theme="dark"] .cat-icon[data-tone="teal"] { --cat-ink: #8cc0b9; --cat-soft: #283c3a; }
+[data-theme="dark"] .cat-icon[data-tone="blue"] { --cat-ink: #93b5d0; --cat-soft: #2c3843; }
+[data-theme="dark"] .cat-icon[data-tone="plum"] { --cat-ink: #d0a0be; --cat-soft: #43303c; }
+[data-theme="dark"] .cat-icon[data-tone="plain"] { --cat-ink: #b3afa3; --cat-soft: #3f3e3a; }

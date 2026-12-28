@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+<meta name="theme-color" content="#faf9f5">
+<meta name="format-detection" content="telephone=no, date=no, address=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>记元</title>
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<script src="./theme.js"></script>
+<link rel="stylesheet" href="./categories.css">
+<link rel="stylesheet" href="./styles.css">
+<script type="module" src="./app.js"></script>
+</head>
+<body data-stage="boot">
+<svg class="sprite" aria-hidden="true" width="0" height="0">
+  <symbol id="i-overview" viewBox="0 0 24 24"><path d="M6 3.75h11.25a1.5 1.5 0 0 1 1.5 1.5v13.5a1.5 1.5 0 0 1-1.5 1.5H6a1.75 1.75 0 0 1-1.75-1.75v-13A1.75 1.75 0 0 1 6 3.75ZM8.25 3.75v16.5M11.75 8.5h3.75M11.75 12h3.75"/></symbol>
+  <symbol id="i-ledger" viewBox="0 0 24 24"><path d="M4.5 6.5h9M4.5 12h7M4.5 17.5h9M17 6.5h2.5M15 12h4.5M17 17.5h2.5"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3.75v10.5M7.75 10.25 12 14.5l4.25-4.25M4.5 15.75v2.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7.5h8.5M17.5 7.5H20M4 16.5h2.5M11.5 16.5H20"/><circle cx="15" cy="7.5" r="2.5"/><circle cx="9" cy="16.5" r="2.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 9.75 5 5 5-5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.75" cy="10.75" r="6"/><path d="m15.25 15.25 4.5 4.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M5 19l.9-3.9L16.2 4.8a1.9 1.9 0 0 1 2.7 0l.3.3a1.9 1.9 0 0 1 0 2.7L8.9 18.1ZM14.5 6.5l3 3"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.25 12a7.25 7.25 0 1 1-2.1-5.1l2.1 2.1M19.25 4.5V9h-4.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.25"/><path d="M12 7.75v5M12 16v.25"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M13.5 3.75H7a1.75 1.75 0 0 0-1.75 1.75v13A1.75 1.75 0 0 0 7 20.25h10a1.75 1.75 0 0 0 1.75-1.75V9ZM13.5 3.75V9h5.25M8.75 13h6.5M8.75 16.5h4"/></symbol>
+</svg>
+
+<main id="boot" class="gate" aria-live="polite">
+  <div id="boot-loading" class="boot-loading"><p>正在打开账本</p><span class="boot-line"></span></div>
+  <div id="boot-error" class="gate-box" hidden>
+    <h1>账本没有打开</h1>
+    <p id="boot-message" class="muted"></p>
+    <button id="boot-retry" class="btn primary" type="button">重试</button>
+  </div>
+</main>
+
+<main id="login" class="gate"></main>
+
+<div id="app" class="app">
+  <a class="skip" href="#content" id="skip">跳到内容</a>
+  <aside class="rail">
+    <p class="rail-title">记元</p>
+    <button class="btn primary wide rail-add" type="button" data-action="new" title="快捷键 N"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>记一笔</button>
+    <nav class="nav" aria-label="主要页面">
+      <a href="#overview" data-nav="overview"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg><span>总览</span></a>
+      <a href="#ledger" data-nav="ledger"><svg class="icon" aria-hidden="true"><use href="#i-ledger"/></svg><span>明细</span></a>
+      <button class="nav-add" type="button" data-action="new" aria-label="记一笔"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <a href="#import" data-nav="import"><svg class="icon" aria-hidden="true"><use href="#i-import"/></svg><span>导入</span></a>
+      <a href="#settings" data-nav="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></a>
+    </nav>
+    <div class="rail-foot"><p id="rail-user"></p><p data-synced></p></div>
+  </aside>
+
+  <main id="content" class="content" tabindex="-1">
+    <header class="topbar">
+      <h1 id="page-title">总览</h1>
+      <div id="month-nav" class="month-nav">
+        <button id="month-prev" class="icon-btn" type="button" aria-label="上个月"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <button id="month-open" class="month-open" type="button" aria-haspopup="dialog"><span id="month-label"></span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button id="month-next" class="icon-btn" type="button" aria-label="下个月"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <button id="refresh" class="icon-btn refresh" type="button" aria-label="刷新" title="刷新"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+    </header>
+
+    <p id="book-note" class="book-note" hidden>当前账本：<strong data-book></strong></p>
+
+    <div id="stale" class="notice warn" role="status" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><p id="stale-text"></p>
+      <button id="stale-retry" type="button" class="text-btn">重试</button>
+    </div>
+
+    <div id="setup-tip" class="notice tip" hidden>
+      <p>你正在用旧访问码，请设置登录账号。</p><a class="text-btn" href="#settings">去设置</a>
+    </div>
+
+    <section id="view-overview" class="view" aria-label="总览"></section>
+
+    <section id="view-ledger" class="view" aria-label="明细" hidden>
+      <div class="toolbar" role="search">
+        <label class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">搜索流水</span>
+          <input id="search" type="search" placeholder="搜商家、分类、备注或金额" autocomplete="off" enterkeyhint="search"></label>
+        <fieldset class="segment scope"><legend class="sr">搜索范围</legend>
+          <label><input type="radio" name="scope" value="month" checked><span>当月</span></label>
+          <label><input type="radio" name="scope" value="year"><span>本年</span></label>
+          <label><input type="radio" name="scope" value="all"><span>全部月份</span></label>
+        </fieldset>
+        <label class="select"><span class="sr">类型</span><select id="filter-kind"><option value="">所有类型</option><option value="expense">支出</option><option value="income">收入</option><option value="refund">退款</option><option value="transfer">转账</option><option data-sales value="sales_return" hidden>销售退款</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
+        <label class="select"><span class="sr">分类</span><select id="filter-category"></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></label>
+        <button id="filter-pending" class="filter-toggle" type="button" aria-pressed="false">待核对 <span id="pending-count" class="num"></span></button>
+      </div>
+      <div id="ledger-summary" class="ledger-summary" aria-live="polite"></div>
+      <div id="ledger-list"></div>
+    </section>
+
+    <section id="view-import" class="view narrow" aria-label="导入" hidden>
+      <div id="import-pick">
+        <input id="import-file" class="sr" type="file" accept=".csv,.xlsx,text/csv,text/comma-separated-values,application/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        <label id="drop" class="drop" for="import-file">
+          <svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>
+          <strong>选择账单文件</strong>
+          <span>可选择微信支付、支付宝等导出的 CSV 或 XLSX 文件。先预览，确认后再导入。</span>
+        </label>
+      </div>
+      <div id="import-result" aria-live="polite"></div>
+    </section>
+
+    <section id="view-settings" class="view narrow" aria-label="设置" hidden>
+      <div id="account"></div>
+      <section class="group">
+        <h2>数据与显示</h2>
+        <div class="setting">
+          <div><h3>导出流水</h3><p class="muted">下载“<span data-book></span>”全部流水的 JSON 文件，请自行妥善保管。</p><p id="export-error" class="field-error" role="alert"></p></div>
+          <button id="export" class="btn" type="button">导出</button>
+        </div>
+        <div class="setting">
+          <div><h3>同步</h3><p class="muted" data-synced></p></div>
+          <button class="btn" type="button" data-action="refresh">立即刷新</button>
+        </div>
+        <div class="setting">
+          <div><h3>外观</h3><p class="muted">跟随系统，或固定使用一种。</p></div>
+          <fieldset class="segment"><legend class="sr">外观</legend>
+            <label><input type="radio" name="theme" value="system"><span>跟随系统</span></label>
+            <label><input type="radio" name="theme" value="light"><span>浅色</span></label>
+            <label><input type="radio" name="theme" value="dark"><span>深色</span></label>
+          </fieldset>
+        </div>
+      </section>
+      <section class="group">
+        <h2>离开</h2>
+        <div class="setting">
+          <div><h3>退出登录</h3><p class="muted">清空本页内容，流水仍保存在账本中。</p></div>
+          <button id="logout" class="btn" type="button">退出</button>
+        </div>
+        <div id="account-leave"></div>
+      </section>
+    </section>
+
+    <section id="view-admin" class="view narrow" aria-label="成员管理" hidden>
+      <a class="back" href="#settings"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>返回设置</a>
+      <div id="admin"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="editor" class="editor" aria-labelledby="editor-title">
+  <form id="editor-form" novalidate>
+    <header class="editor-head">
+      <button id="editor-cancel" class="text-btn" type="button">取消</button>
+      <h2 id="editor-title">记一笔</h2>
+      <button id="editor-save" class="btn primary small" type="submit">保存</button>
+    </header>
+    <div class="editor-body">
+      <p class="book-note">所属账本：<strong data-book></strong></p>
+      <div id="editor-discard" class="notice warn" role="alert" hidden>
+        <p>还有没保存的修改。</p>
+        <button id="discard-yes" type="button" class="text-btn danger">放弃修改</button>
+        <button id="discard-no" type="button" class="text-btn">继续编辑</button>
+      </div>
+      <div id="editor-conflict" class="conflict" role="alert" hidden></div>
+      <p id="editor-error" class="notice error" role="alert" hidden></p>
+
+      <fieldset class="segment kinds"><legend class="sr">类型</legend>
+        <label><input type="radio" name="kind" value="expense"><span>支出</span></label>
+        <label><input type="radio" name="kind" value="income"><span>收入</span></label>
+        <label><input type="radio" name="kind" value="refund"><span>退款</span></label>
+        <label data-sales hidden><input type="radio" name="kind" value="sales_return"><span>销退</span></label>
+        <label><input type="radio" name="kind" value="transfer"><span>转账</span></label>
+      </fieldset>
+      <div class="field amount-field">
+        <label for="f-amount">金额</label>
+        <div class="amount"><span aria-hidden="true">¥</span><input id="f-amount" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-describedby="e-amount"></div>
+        <p id="e-amount" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="f-merchant">商家或对象</label>
+        <input id="f-merchant" maxlength="120" name="merchant" type="text" maxlength="120" autocomplete="off" enterkeyhint="next" aria-describedby="e-merchant">
+        <p id="e-merchant" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label id="l-category" for="f-category">分类</label>
+        <button id="f-category" class="picker" name="category" type="button" value="" aria-haspopup="dialog" aria-labelledby="l-category category-name" aria-describedby="e-category"><span id="category-icon"></span><span id="category-name"></span><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+        <p id="e-category" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="f-time">时间（北京时间）</label>
+        <input id="f-time" name="time" type="datetime-local" aria-describedby="e-time">
+        <p id="e-time" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="f-note">备注（可不填）</label>
+        <textarea id="f-note" maxlength="500" name="note" rows="3" maxlength="500"></textarea>
+        <button id="received-now" class="btn" type="button" hidden>确认到账</button>
+        <button id="review-done" class="btn" type="button" hidden>标为已核对</button>
+        <p id="review-hint" class="field-hint" role="status"></p>
+      </div>
+      <div id="editor-extra" class="editor-extra" hidden>
+        <p id="editor-source" class="muted"></p>
+        <button id="delete-ask" type="button" class="text-btn danger">删除这笔</button>
+        <div id="delete-confirm" class="notice error" hidden>
+          <p>删除后无法恢复。</p>
+          <button id="delete-yes" type="button" class="text-btn danger">确认删除</button>
+          <button id="delete-no" type="button" class="text-btn">保留</button>
+        </div>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="categories" class="sheet categories" aria-label="选择分类">
+  <div id="categories-browse">
+    <header>
+      <form id="categories-form" novalidate>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="categories-query" type="text" autocomplete="off" enterkeyhint="done" placeholder="搜索分类" aria-label="搜索分类">
+      </form>
+      <button id="categories-edit" class="icon-btn" type="button" aria-pressed="false" aria-label="换图标" title="换图标"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
+      <button id="categories-close" class="icon-btn" type="button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <p id="categories-hint" role="status" hidden>点一个分类，给它换图标。</p>
+    <ul id="categories-list"></ul>
+  </div>
+  <form id="category-form" novalidate hidden>
+    <header>
+      <button id="category-back" class="icon-btn" type="button" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <h2 id="category-title"></h2>
+      <button id="category-save" class="btn primary" type="submit">完成</button>
+    </header>
+    <div class="category-name"><span id="category-preview"></span><input id="category-new" type="text" autocomplete="off" enterkeyhint="done" placeholder="分类名称" aria-label="分类名称" aria-describedby="category-error"></div>
+    <p id="category-error" class="field-error" role="status"></p>
+    <ul id="category-icons" aria-label="图标"></ul>
+    <button id="category-reset" type="button" class="text-btn"></button>
+  </form>
+</dialog>
+
+<dialog id="months" class="months" aria-labelledby="months-year">
+  <header>
+    <button id="year-prev" class="icon-btn" type="button" aria-label="上一年"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+    <h2 id="months-year" aria-live="polite"></h2>
+    <button id="year-next" class="icon-btn" type="button" aria-label="下一年"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+  </header>
+  <div id="months-grid" class="months-grid"></div>
+  <footer><button id="months-now" class="text-btn" type="button">回到本月</button><button id="months-close" class="text-btn" type="button">关闭</button></footer>
+</dialog>
+
+<dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+<dialog id="secret" class="sheet" aria-labelledby="secret-title"></dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript>记元需要启用 JavaScript。</noscript>
+</body>
+</html>
