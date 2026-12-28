@@ -1,6 +1,6 @@
 // 纯计算。金额全程用整数分，时间按北京时间字符串处理，不经过本机时区。
 export const KINDS = { expense: '支出', income: '收入', refund: '退款', sales_return: '销售退款', transfer: '转账' };
-export const SOURCES = { manual: '手动', xiaobu: '账单导入', shortcut: '快捷指令', reconcile: '对账补录' };
+export const SOURCES = { manual: '手动', xiaobu: '账单导入', shortcut: '快捷指令', reconcile: '对账补录', agent: '智能体' };
 
 export const deviceOf = e => (typeof e?.device === 'string' && e.device.trim()) || '未知设备';
 export const originOf = e => `${deviceOf(e)} · ${SOURCES[e.source] || '未知渠道'}`;

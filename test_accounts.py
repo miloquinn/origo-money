@@ -383,11 +383,30 @@ def test_agent_lifecycle(pair, monkeypatch):
 
     owner, member = pair
     assert owner.post(GRANTS, json={**GRANT, "password": "invalid"}).status_code == 403
-    for bad in ({"month": "2026-13"}, {"hours": 0}, {"can_categorize": "false"}):
+    for bad in (
+        {"month": "2026-13"},
+        {"month": "20260"},
+        {"hours": 0},
+        {"hours": 8761},
+        {"can_categorize": "false"},
+        {"can_create": "true"},
+        {"all_books": 1},
+    ):
         assert owner.post(GRANTS, json={**GRANT, **bad}).status_code == 422
     schema = owner.get(GRANTS + "/schema").json()
     assert set(schema["paths"]) == {
-        AGENT + p for p in ["entries", "summary", "categories"]
+        AGENT + p
+        for p in [
+            "scope",
+            "summary",
+            "summary/year",
+            "entries",
+            "entries/batch",
+            "entries/{entry_id}",
+            "categories",
+            "receivables",
+            "receivables/{entry_id}/settle",
+        ]
     }
     key = post(member, GRANTS, GRANT)
     bot = client(member.app, key["token"])
@@ -429,6 +448,324 @@ def test_grant_does_not_leak_note_or_train_future_bills(account):
     )
     rows = owner.get(ENTRIES).json()
     assert [r["category"] for r in rows] == ["餐饮", "单月分类"]
+
+
+def test_agent_full_rest_api_and_scopes(pair):
+    owner, _ = pair
+    company = post(owner, "/api/books", {"name": "演示公司"})
+    cid = company["id"]
+    c_headers = {"X-Money-Book": str(cid)}
+    e1 = post(
+        owner,
+        ENTRIES,
+        {**entry, "merchant": "永和大王", "category": "餐饮", "cents": 3240, "note": "支付宝"},
+    )
+    hidden_note = "私密备注商户"
+    post(
+        owner,
+        ENTRIES,
+        {**entry, "time": "2026-12-20T12:00", "merchant": hidden_note, "note": hidden_note, "cents": 500},
+    )
+    post(
+        owner,
+        ENTRIES,
+        {**entry, "time": "2027-01-05T09:00", "merchant": "跨年咖啡", "cents": 1800},
+    )
+    assert owner.post(
+        ENTRIES,
+        json={**entry, "merchant": "公司办公", "category": "办公", "cents": 5000},
+        headers=c_headers,
+    ).is_success
+
+    # 1. Single-month read-only token: filters, privacy guard on q, cross-book/year blocked
+    ro = client(owner.app, post(owner, GRANTS, GRANT)["token"])
+    scope = ro.get(AGENT + "scope").json()
+    assert scope["all_books"] is False and scope["book_id"] == 0 and len(scope["books"]) == 1
+    assert ro.get(AGENT + f"entries?book_id={cid}").status_code == 403
+    assert ro.get(AGENT + "summary?month=2027-01").status_code == 403
+    assert ro.get(AGENT + "summary/year?year=2027").status_code == 403
+    # Hidden merchant == note must not be leaked by keyword search when can_read_notes=False
+    assert ro.get(AGENT + f"entries?q={hidden_note}").json()["entries"] == []
+    filtered = ro.get(AGENT + "entries?q=永和&min_cents=3000&max_cents=4000&category=餐饮").json()["entries"]
+    assert [r["id"] for r in filtered] == [e1["id"]]
+    assert "note" not in filtered[0]
+    msum = ro.get(AGENT + "summary").json()
+    assert msum["by_category"][0]["category"] == "餐饮" and msum["by_category"][0]["net"] == 3740
+    assert ro.get(AGENT + f"entries/{e1['id']}").json()["entry"]["merchant"] == "永和大王"
+    assert ro.post(AGENT + "entries", json={**entry, "commit": True}).status_code == 403
+    assert ro.delete(AGENT + f"entries/{e1['id']}?version=1&commit=true").status_code == 403
+
+    # 2. Full-power all-books + all-time token
+    full_grant = post(
+        owner,
+        GRANTS,
+        {
+            **GRANT,
+            "name": "全能助手",
+            "all_books": True,
+            "month": "all",
+            "hours": 2160,
+            "can_create": True,
+            "can_categorize": True,
+            "can_edit": True,
+            "can_delete": True,
+            "can_read_notes": True,
+        },
+    )
+    bot = client(owner.app, full_grant["token"])
+    full_scope = bot.get(AGENT + "scope").json()
+    assert full_scope["all_books"] is True and len(full_scope["books"]) == 2
+    assert full_scope["permissions"]["can_create"] is True
+    assert full_scope["permissions"]["can_delete"] is True
+    assert full_scope["permissions"]["can_read_notes"] is True
+
+    # Can see notes & cross-book & cross-year
+    assert bot.get(AGENT + f"entries?q={hidden_note}").json()["entries"][0]["note"] == hidden_note
+    ysum = bot.get(AGENT + "summary/year?year=2026").json()
+    assert ysum["total"]["expense"] == 3740 and "2026-12" in ysum["months"]
+    assert bot.get(AGENT + "summary/year?year=2027").json()["total"]["expense"] == 1800
+    assert bot.get(AGENT + f"summary?book_id={cid}&month=2026-12").json()["cents"]["net"] == 5000
+    cats = bot.get(AGENT + "categories").json()["categories"]
+    assert any(c["name"] == "餐饮" and c["count"] >= 2 for c in cats)
+
+    # Create preview -> commit -> idempotent retry -> duplicate 409 -> confirmed_duplicate
+    new_item = {
+        "time": "2026-12-28T18:08:00",
+        "kind": "expense",
+        "cents": 3240,
+        "merchant": "永和大王",
+        "category": "餐饮",
+        "note": "支付宝 · 闪购",
+        "request_id": "req-agent-001",
+    }
+    prev = post(bot, AGENT + "entries", new_item)
+    assert prev["committed"] is False and prev["entry"]["source"] == "agent"
+    created = post(bot, AGENT + "entries", {**new_item, "commit": True})
+    assert created["committed"] is True and created["entry"]["note"] == "支付宝 · 闪购"
+    eid = created["entry"]["id"]
+    retry = post(bot, AGENT + "entries", {**new_item, "commit": True})
+    assert retry["idempotent"] is True and retry["entry"]["id"] == eid
+    assert bot.post(AGENT + "entries", json={**new_item, "cents": 3300, "commit": True}).status_code == 409
+
+    # 60s duplicate detection without request_id
+    dup_resp = bot.post(
+        AGENT + "entries",
+        json={**{k: v for k, v in new_item.items() if k != "request_id"}, "commit": True},
+    )
+    assert dup_resp.status_code == 409
+    dup_data = dup_resp.json()
+    assert dup_data["duplicate"]["id"] == eid and dup_data["confirmation"]
+    confirmed = post(
+        bot,
+        AGENT + "entries",
+        {
+            **{k: v for k, v in new_item.items() if k != "request_id"},
+            "confirmed_duplicate": dup_data["confirmation"],
+            "commit": True,
+        },
+    )
+    assert confirmed["committed"] is True and confirmed["entry"]["id"] != eid
+
+    # sales_return forbidden on personal book, allowed on company book
+    sr = {**{k: v for k, v in new_item.items() if k != "request_id"}, "kind": "sales_return"}
+    assert bot.post(AGENT + "entries", json={**sr, "commit": True}).status_code == 422
+    assert post(bot, AGENT + "entries", {**sr, "book_id": cid, "commit": True})["committed"] is True
+
+    # Batch create with receivable + normal expense
+    batch_items = [
+        {"time": "2026-12-28T10:00", "kind": "expense", "cents": 380000, "merchant": "相机店", "category": "数码"},
+        {"time": "2026-12-28T10:00", "kind": "receivable", "cents": 150000, "merchant": "闲鱼买家", "category": "二手", "note": "旧机"},
+    ]
+    assert post(bot, AGENT + "entries/batch", {"entries": batch_items})["committed"] is False
+    batch_ok = post(bot, AGENT + "entries/batch", {"entries": batch_items, "commit": True})
+    assert batch_ok["committed"] is True and len(batch_ok["entries"]) == 2
+    rec_id = batch_ok["entries"][1]["id"]
+    assert batch_ok["entries"][1]["kind"] == "receivable"
+    recs = bot.get(AGENT + "receivables").json()
+    assert recs["total_cents"] == 150000 and [r["id"] for r in recs["entries"]] == [rec_id]
+
+    # PATCH update note (allowed because can_read_notes=True)
+    patched = bot.patch(
+        AGENT + f"entries/{eid}",
+        json={"version": 1, "note": "支付宝 · 已核对", "commit": True},
+    )
+    assert patched.is_success and patched.json()["after"]["note"] == "支付宝 · 已核对"
+
+    # Settle receivable (preview -> commit -> version conflict)
+    settle_body = {"version": 1, "time": "2027-01-02T11:00", "cents": 148000, "note": "闲鱼到账", "commit": False}
+    assert post(bot, AGENT + f"receivables/{rec_id}/settle", settle_body)["committed"] is False
+    settled = post(bot, AGENT + f"receivables/{rec_id}/settle", {**settle_body, "commit": True})
+    assert settled["committed"] is True and settled["after"]["kind"] == "income" and settled["after"]["cents"] == 148000
+    assert bot.post(AGENT + f"receivables/{rec_id}/settle", json={**settle_body, "commit": True}).status_code == 409
+    assert bot.get(AGENT + "receivables").json()["total_cents"] == 0
+    assert bot.get(AGENT + "summary/year?year=2027").json()["total"]["income"] == 148000
+
+    # Soft delete (preview -> commit -> 404 on get)
+    del_prev = bot.delete(AGENT + f"entries/{eid}?version=2")
+    assert del_prev.is_success and del_prev.json()["committed"] is False
+    del_ok = bot.delete(AGENT + f"entries/{eid}?version=2&commit=true")
+    assert del_ok.is_success and del_ok.json()["committed"] is True
+    assert bot.get(AGENT + f"entries/{eid}").status_code == 404
+
+    # Agent-created entries must not poison shortcut auto-categorization
+    post(
+        bot,
+        AGENT + "entries",
+        {
+            "time": "2026-12-28T12:00",
+            "kind": "expense",
+            "cents": 1900,
+            "merchant": "测试专用奶茶店",
+            "category": "错分类测试",
+            "commit": True,
+        },
+    )
+    capture = client(owner.app, post(owner, SHORT, SECRET)["code"])
+    post(
+        capture,
+        CAPTURE,
+        {
+            "text": "支付成功\n商户：测试专用奶茶店\n付款时间 2027-01-04 10:11\n实付：19.00",
+            "request_id": "agent-no-train-1",
+        },
+    )
+    shortcut_row = next(
+        r for r in owner.get(ENTRIES).json() if r["source"] == "shortcut"
+    )
+    assert shortcut_row["category"] == "其他"
+
+
+def test_agent_security_edge_cases(pair):
+    owner, _ = pair
+    # 1. Cross-month duplicate probing must NOT leak out-of-scope entries
+    post(
+        owner,
+        ENTRIES,
+        {
+            **entry,
+            "time": "2026-11-30T23:59:45",
+            "cents": 8888,
+            "merchant": "上月机密商户",
+            "note": "上月机密备注",
+        },
+    )
+    dec_bot = client(
+        owner.app,
+        post(
+            owner,
+            GRANTS,
+            {**GRANT, "month": "2026-12", "can_create": True, "can_edit": True},
+        )["token"],
+    )
+    probe = post(
+        dec_bot,
+        AGENT + "entries",
+        {
+            "time": "2026-12-01T00:00:10",
+            "kind": "expense",
+            "cents": 8888,
+            "merchant": "探测",
+            "category": "其他",
+            "commit": False,
+        },
+    )
+    assert "duplicate" not in probe
+
+    # 2. settle_receivable rejects note override when can_read_notes=False
+    rec = post(
+        owner,
+        ENTRIES,
+        {**entry, "kind": "transfer", "cents": 5000, "note": "【待收款】私密原备注"},
+    )
+    assert (
+        dec_bot.post(
+            AGENT + f"receivables/{rec['id']}/settle",
+            json={
+                "version": 1,
+                "time": "2026-12-28T10:00",
+                "note": "企图清空备注",
+                "commit": True,
+            },
+        ).status_code
+        == 403
+    )
+
+    # 3. transfer & receivable at same time/amount are distinct in batch & duplicate checks
+    full_bot = client(
+        owner.app,
+        post(
+            owner,
+            GRANTS,
+            {**GRANT, "month": "all", "can_create": True, "can_read_notes": True},
+        )["token"],
+    )
+    mixed = post(
+        full_bot,
+        AGENT + "entries/batch",
+        {
+            "entries": [
+                {
+                    "time": "2026-12-28T15:00",
+                    "kind": "transfer",
+                    "cents": 2000,
+                    "merchant": "转卡",
+                    "category": "转账",
+                },
+                {
+                    "time": "2026-12-28T15:00",
+                    "kind": "receivable",
+                    "cents": 2000,
+                    "merchant": "垫付",
+                    "category": "代付",
+                },
+            ],
+            "commit": True,
+        },
+    )
+    assert mixed["committed"] is True and len(mixed["entries"]) == 2
+
+    # 4. Extreme ISO dates in batch do not raise 500
+    extreme = post(
+        full_bot,
+        AGENT + "entries/batch",
+        {
+            "entries": [
+                {
+                    "time": "0001-01-01T00:00:00",
+                    "kind": "expense",
+                    "cents": 100,
+                    "merchant": "极早日期",
+                    "category": "其他",
+                },
+                {
+                    "time": "9999-12-31T23:59:59",
+                    "kind": "expense",
+                    "cents": 100,
+                    "merchant": "极晚日期",
+                    "category": "其他",
+                },
+            ],
+            "commit": False,
+        },
+    )
+    assert extreme["committed"] is False and len(extreme["entries"]) == 2
+
+    # 5. Receivable note + prefix > 500 chars rejected with 422
+    assert (
+        full_bot.post(
+            AGENT + "entries",
+            json={
+                "time": "2026-12-28T16:00",
+                "kind": "receivable",
+                "cents": 100,
+                "merchant": "长备注测试",
+                "category": "其他",
+                "note": "x" * 498,
+                "commit": False,
+            },
+        ).status_code
+        == 422
+    )
 
 
 def test_install_names_and_origin(pair):
@@ -547,3 +884,25 @@ def test_web_ports_do_not_overwrite_login(tmp_path):
     post(browser, "http://127.0.0.1:4396" + AUTH + "logout", {})
     assert browser.get("http://127.0.0.1:4296/api/session").is_success
     assert browser.get("http://127.0.0.1:4396/api/session").status_code == 401
+
+
+def test_paired_shortcut(pair):
+    a, b = pair
+    device = a.get("/api/account").json()["sessions"][0]["device_id"]
+    other = b.get("/api/account").json()["sessions"][0]["device_id"]
+    key = post(a, SHORT, SECRET)["code"]
+    s = client(a.app, f"{key}.{device}")
+    body = {
+        "text": "支付成功\n商户：书店\n实付金额：¥21.50\n支付时间：2026年03月05日 09:10:11",
+        "request_id": "paired_1",
+    }
+    assert s.get(ENTRIES).status_code == 401
+    assert client(a.app, f"{key}.{other}").post(CAPTURE, json=body).status_code == 422
+    assert s.post(CAPTURE, json=dict(body, device_id=str(other))).status_code == 422
+    assert client(a.app, f"{key}.bad").post(CAPTURE, json=body).status_code == 401
+    post(s, CAPTURE, body)
+    assert s.post(CAPTURE, json=dict(body, request_id="paired_2")).status_code == 409
+    (row,) = a.get(ENTRIES).json()
+    assert row["device"] and row["time"] == "2026-03-05T09:10:11"
+    post(a, SHORT, SECRET)
+    assert s.post(CAPTURE, json=body).status_code == 401

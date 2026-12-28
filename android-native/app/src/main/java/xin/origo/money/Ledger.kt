@@ -52,7 +52,7 @@ data class Entry(val id: Long, val version: Long, val source: String, val fields
     private fun fold(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
 }
 
-fun sourceLabel(source: String) = when (source) { "manual" -> "手动"; "xiaobu" -> "账单导入"; "shortcut" -> "快捷指令"; "reconcile" -> "对账补录"; else -> "未知" }
+fun sourceLabel(source: String) = when (source) { "manual" -> "手动"; "xiaobu" -> "账单导入"; "shortcut" -> "快捷指令"; "reconcile" -> "对账补录"; "agent" -> "智能体"; else -> "未知" }
 
 fun deviceLabel(device: String) = device.ifBlank { "未知设备" }
 /** 在哪台设备上、用什么方式记的。 */

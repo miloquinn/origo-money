@@ -19,7 +19,7 @@ GET /api/session 校验当前用户。GET /api/entries 取全部未删除的流�
 ```
 POST /api/entries 传业务字段与同一份草稿固定的 request_id，新建不传 id、version、source。响应丢失后重发同内容会拿到原记录，已处理且内容不同返回 409。PUT /api/entries/{id} 带 version。DELETE /api/entries/{id}?version=… 软删除。版本冲突时先刷新核对，覆盖必须显式选择。401 重新登录。
 
-cents 为正整数分。净支出等于 expense 减 refund。公司销售退款 sales_return 抵减收入，结余等于净收入减净支出。transfer 不计入收支。来源为 manual、xiaobu、reconcile 或 shortcut。xiaobu 沿用历史标识，统一表示文件导入。受限自动化另见 [AgentAPI.md](AgentAPI.md)。
+cents 为正整数分。净支出等于 expense 减 refund。公司销售退款 sales_return 抵减收入，结余等于净收入减净支出。transfer 不计入收支。来源为 manual、xiaobu、reconcile、shortcut 或 agent。xiaobu 沿用历史标识，统一表示文件导入。自动化接口（MCP 与 REST）另见 [AgentAPI.md](AgentAPI.md)。
 
 ## 导入
 POST /api/import?commit=false 使用 multipart 的 file 预览同一份 CSV 或 XLSX。返回 added、skipped、warnings、rows（最多 10 条）、month（最新新增月份或 null）、revision 及 similar。相似项含 index、item（不含 note）和 previous（time、merchant、source、device）。只比对未删除的手记和快捷指令流水，类型及金额一致，时间相差不超过两分钟。默认跳过。

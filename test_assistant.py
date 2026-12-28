@@ -51,11 +51,21 @@ def test_mcp_grants(ledgers):  # noqa: F811
         ).status_code
         == 202
     )
-    assert len(call(bot, "tools/list")["result"]["tools"]) == 2
+    tools = call(bot, "tools/list")["result"]["tools"]
+    assert {t["name"] for t in tools} == {
+        "get_scope",
+        "month_summary",
+        "year_summary",
+        "list_entries",
+        "get_entry",
+        "list_categories",
+        "list_receivables",
+    }
     assert "error" in tool(
         bot, "update_entry", id=sale["id"], version=1, cents=19, commit=True
     )
-    assert "error" in tool(bot, "list_entries", book_id=0)
+    cross_book = tool(bot, "list_entries", book_id=0)
+    assert "error" in cross_book or cross_book["result"]["isError"]
     assert "error" in tool(bot, "list_entries", limit=101)
     result = tool(bot, "month_summary")["result"]["structuredContent"]
     assert result["count"] == 2 and result["cents"]["income"] == 2700
@@ -239,3 +249,380 @@ def test_cash_timing(ledgers):  # noqa: F811
     assert owner.put(ENTRIES + "/" + str(row["id"]), json=received).status_code == 409
     assert owner.get(summary).json()["total"]["receivable"] == 0
     assert owner.get("/api/summary?year=2027").json()["total"]["income"] == 150000
+
+
+def test_mcp_full_tools_and_permissions(ledgers):  # noqa: F811
+    owner, a, _, _ = ledgers
+    company_id = int(a.headers["X-Money-Book"])
+    # Create-only grant exposes 9 tools (7 read + create_entry + create_entries)
+    c_key = post(owner, GRANTS, {**GRANT, "can_create": True})
+    c_bot = client(owner.app, c_key["token"])
+    assert len(call(c_bot, "tools/list")["result"]["tools"]) == 9
+    assert "error" in tool(c_bot, "delete_entry", id=1, version=1, commit=True)
+
+    # Full grant with all_books + all time exposes all 13 tools
+    f_key = post(
+        owner,
+        GRANTS,
+        {
+            **GRANT,
+            "name": "全功能MCP",
+            "all_books": True,
+            "month": "all",
+            "hours": 8760,
+            "can_create": True,
+            "can_categorize": True,
+            "can_edit": True,
+            "can_delete": True,
+            "can_read_notes": True,
+        },
+    )
+    bot = client(owner.app, f_key["token"])
+    tool_names = {t["name"] for t in call(bot, "tools/list")["result"]["tools"]}
+    assert tool_names == {
+        "get_scope",
+        "month_summary",
+        "year_summary",
+        "list_entries",
+        "get_entry",
+        "list_categories",
+        "list_receivables",
+        "create_entry",
+        "create_entries",
+        "categorize_entries",
+        "update_entry",
+        "settle_receivable",
+        "delete_entry",
+    }
+
+    # Scope (including null arguments compatibility) & create_entry (preview -> commit -> duplicate -> confirm)
+    null_arg_scope = post(
+        bot,
+        MCP,
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {"name": "get_scope", "arguments": None},
+        },
+    )
+    assert null_arg_scope["result"]["structuredContent"]["all_books"] is True
+    sc = tool(bot, "get_scope")["result"]["structuredContent"]
+    assert sc["all_books"] is True and any(b["id"] == company_id for b in sc["books"])
+    args = {
+        "time": "2026-12-28T18:08",
+        "kind": "expense",
+        "cents": 3240,
+        "merchant": "永和大王",
+        "category": "餐饮",
+        "note": "支付宝 · 闪购",
+    }
+    prev = tool(bot, "create_entry", **args)["result"]["structuredContent"]
+    assert prev["committed"] is False
+    created = tool(bot, "create_entry", **args, commit=True)["result"]["structuredContent"]
+    assert created["committed"] is True and created["entry"]["cents"] == 3240
+    eid = created["entry"]["id"]
+
+    # Duplicate error via MCP returns isError + confirmation in structuredContent
+    dup = tool(bot, "create_entry", **args, commit=True)["result"]
+    assert dup["isError"] is True and dup["structuredContent"]["confirmation"]
+    dup_ok = tool(
+        bot,
+        "create_entry",
+        **args,
+        confirmed_duplicate=dup["structuredContent"]["confirmation"],
+        commit=True,
+    )["result"]["structuredContent"]
+    assert dup_ok["committed"] is True and dup_ok["entry"]["id"] != eid
+
+    # Batch create in company book with receivable + settle_receivable + summaries
+    batch = tool(
+        bot,
+        "create_entries",
+        book_id=company_id,
+        entries=[
+            {"time": "2026-12-28T12:00", "kind": "income", "cents": 10000, "merchant": "客户A", "category": "服务"},
+            {"time": "2026-12-28T12:05", "kind": "receivable", "cents": 5000, "merchant": "客户B", "category": "尾款", "note": "待结"},
+        ],
+        commit=True,
+    )["result"]["structuredContent"]
+    assert batch["committed"] is True and len(batch["entries"]) == 2
+    rec_id = batch["entries"][1]["id"]
+    recs = tool(bot, "list_receivables", book_id=company_id)["result"]["structuredContent"]
+    assert recs["total_cents"] == 5000
+    settled = tool(
+        bot,
+        "settle_receivable",
+        book_id=company_id,
+        id=rec_id,
+        version=1,
+        time="2027-01-03T10:00",
+        commit=True,
+    )["result"]["structuredContent"]
+    assert settled["committed"] is True and settled["after"]["kind"] == "income"
+    ys = tool(bot, "year_summary", book_id=company_id, year=2027)["result"]["structuredContent"]
+    assert ys["total"]["income"] == 5000
+
+    # get_entry + update_entry (with note) + list_categories + delete_entry
+    fetched = tool(bot, "get_entry", id=eid)["result"]["structuredContent"]
+    assert fetched["entry"]["note"] == "支付宝 · 闪购"
+    upd = tool(bot, "update_entry", id=eid, version=1, note="已报销", commit=True)["result"]["structuredContent"]
+    assert upd["committed"] is True and upd["after"]["note"] == "已报销"
+    cats = tool(bot, "list_categories")["result"]["structuredContent"]["categories"]
+    assert any(c["name"] == "餐饮" for c in cats)
+    deleted = tool(bot, "delete_entry", id=eid, version=2, commit=True)["result"]["structuredContent"]
+    assert deleted["committed"] is True
+    assert tool(bot, "get_entry", id=eid)["result"]["isError"] is True
+
+
+def test_mcp_oauth_flow_and_security(ledgers):  # noqa: F811
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    owner, _, _, _ = ledgers
+    anon = client(owner.app)
+
+    # 1. 401 includes RFC 9728 WWW-Authenticate discovery header
+    unauth = anon.post(MCP, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert unauth.status_code == 401
+    www = unauth.headers.get("www-authenticate", "")
+    assert 'resource_metadata="http://testserver/.well-known/oauth-protected-resource"' in www
+
+    # 2. Well-known metadata endpoints
+    prm = anon.get("/.well-known/oauth-protected-resource").json()
+    assert prm["resource"] == "http://testserver/api/agent/v1/mcp"
+    assert prm["authorization_servers"] == ["http://testserver"]
+    assert anon.get("/.well-known/oauth-protected-resource/api/agent/v1/mcp").json() == prm
+    asm = anon.get("/.well-known/oauth-authorization-server").json()
+    assert asm["authorization_endpoint"] == "http://testserver/oauth/authorize"
+    assert asm["token_endpoint"] == "http://testserver/oauth/token"
+    assert asm["registration_endpoint"] == "http://testserver/oauth/register"
+    assert "S256" in asm["code_challenge_methods_supported"]
+
+    # 3. Dynamic client registration validation
+    for bad_uri in (
+        "http://evil.example/cb",
+        "javascript:alert(1)",
+        "https://good.example/cb#frag",
+        "file:///etc/passwd",
+    ):
+        assert (
+            anon.post(
+                "/oauth/register",
+                json={"client_name": "Bad", "redirect_uris": [bad_uri]},
+            ).status_code
+            == 400
+        )
+
+    reg = anon.post(
+        "/oauth/register",
+        json={
+            "client_name": "Kettu",
+            "redirect_uris": ["http://127.0.0.1/callback", "kettu://oauth/callback"],
+        },
+    )
+    assert reg.status_code == 201
+    cid = reg.json()["client_id"]
+
+    # 4. PKCE S256 setup + /oauth/authorize checks (including RFC 8252 ephemeral loopback port)
+    verifier = "v" * 64
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    ephemeral_cb = "http://127.0.0.1:54321/callback"
+    assert (
+        anon.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": "https://attacker.example/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        ).status_code
+        == 400
+    )
+    page = anon.get(
+        "/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": cid,
+            "redirect_uri": ephemeral_cb,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": "http://testserver/api/agent/v1/mcp",
+            "state": "st-123",
+        },
+    )
+    assert page.status_code == 200 and "/oauth.js" in page.text
+
+    # 5. Approve requires authenticated session
+    approve_payload = {
+        "client_id": cid,
+        "redirect_uri": ephemeral_cb,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "st-123",
+        "resource": "http://testserver/api/agent/v1/mcp",
+        "book_id": 0,
+        "all_books": True,
+        "month": "all",
+        "can_create": True,
+        "can_categorize": True,
+        "can_edit": True,
+        "can_delete": False,
+        "can_read_notes": True,
+        "hours": 8760,
+    }
+    assert anon.post("/api/oauth/approve", json=approve_payload).status_code == 401
+    approved = post(owner, "/api/oauth/approve", approve_payload)
+    parsed = urlsplit(approved["redirect_url"])
+    q = parse_qs(parsed.query)
+    assert parsed.port == 54321 and q["state"] == ["st-123"]
+    code1 = q["code"][0]
+
+    # Wrong PKCE verifier consumes the code so replay also fails
+    bad_tok = anon.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code1,
+            "client_id": cid,
+            "redirect_uri": ephemeral_cb,
+            "code_verifier": "x" * 64,
+        },
+    )
+    assert bad_tok.status_code == 400 and bad_tok.json()["error"] == "invalid_grant"
+    replay = anon.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code1,
+            "client_id": cid,
+            "redirect_uri": ephemeral_cb,
+            "code_verifier": verifier,
+        },
+    )
+    assert replay.status_code == 400 and replay.json()["error"] == "invalid_grant"
+
+    # 6. Fresh approve + valid token exchange (form-urlencoded)
+    code2 = parse_qs(
+        urlsplit(post(owner, "/api/oauth/approve", approve_payload)["redirect_url"]).query
+    )["code"][0]
+    tok_res = anon.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code2,
+            "client_id": cid,
+            "redirect_uri": ephemeral_cb,
+            "code_verifier": verifier,
+            "resource": "http://testserver/api/agent/v1/mcp",
+        },
+    )
+    assert tok_res.status_code == 200
+    tok = tok_res.json()
+    assert tok["token_type"] == "Bearer" and tok["access_token"].startswith("money_agent_")
+    assert tok["expires_in"] == 8760 * 3600
+
+    # Token works via Bearer AND bare Authorization header, and appears in /api/account/agents
+    bot = client(owner.app, tok["access_token"])
+    sc = tool(bot, "get_scope")["result"]["structuredContent"]
+    assert sc["all_books"] is True and sc["permissions"]["can_create"] is True
+    bare = client(owner.app)
+    bare.headers["Authorization"] = tok["access_token"]
+    assert bare.get("/api/agent/v1/scope").status_code == 200
+    assert any(g["name"] == "Kettu" for g in owner.get(GRANTS).json())
+
+    # 7. RFC 7009 revoke invalidates token immediately
+    assert anon.post("/oauth/revoke", data={"token": tok["access_token"]}).status_code == 200
+    assert bot.get("/api/agent/v1/scope").status_code == 401
+
+    # 8. Reviewer security regressions:
+    # 8a. Backslash / userinfo parser-differential redirect_uri & malformed IPv6 rejected cleanly (400, not 500)
+    for evil_uri in (
+        r"http://evil.com\@127.0.0.1:8080/callback",
+        "http://evil.com@127.0.0.1:8080/callback",
+        "http://[::1/callback",
+        "http://127.0.0.1:abc/callback",
+    ):
+        assert (
+            anon.post(
+                "/oauth/register",
+                json={"client_name": "Evil", "redirect_uris": [evil_uri]},
+            ).status_code
+            == 400
+        )
+        assert (
+            anon.get(
+                "/oauth/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": cid,
+                    "redirect_uri": evil_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                },
+            ).status_code
+            == 400
+        )
+
+    # 8b. RFC 8252: loopback registered WITH port still matches new ephemeral port on reconnect
+    reg_port = anon.post(
+        "/oauth/register",
+        json={"client_name": "Cursor", "redirect_uris": ["http://127.0.0.1:41111/cb"]},
+    )
+    assert reg_port.status_code == 201
+    cid_port = reg_port.json()["client_id"]
+    assert (
+        anon.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cid_port,
+                "redirect_uri": "http://127.0.0.1:52222/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        ).status_code
+        == 200
+    )
+
+    # 8c. Malformed resource type & bad Content-Length return 400 (never 500)
+    assert (
+        anon.post(
+            "/oauth/token",
+            json={
+                "grant_type": "authorization_code",
+                "code": "abc",
+                "client_id": cid,
+                "redirect_uri": ephemeral_cb,
+                "code_verifier": verifier,
+                "resource": 12345,
+            },
+        ).status_code
+        == 400
+    )
+
+    # 8d. Password change revokes pending oauth_codes via revoke_oauth_codes trigger
+    pending_code = parse_qs(
+        urlsplit(post(owner, "/api/oauth/approve", approve_payload)["redirect_url"]).query
+    )["code"][0]
+    post(owner, AUTH + "password", {"password": USER["password"], "new_password": USER["password"] + "new"})
+    assert (
+        anon.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": pending_code,
+                "client_id": cid,
+                "redirect_uri": ephemeral_cb,
+                "code_verifier": verifier,
+            },
+        ).status_code
+        == 400
+    )

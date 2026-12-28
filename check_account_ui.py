@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
@@ -63,12 +64,42 @@ def run(browser, base, token):
     snap(a, "account-setup")
     expect(a.locator("#view-settings .setting:not(:has(> .tile))")).to_have_count(0)
     a.click("[data-focus=grant]")
+    a.select_option('#sheet select[name="mode"]', "custom")
+    # 文本框样式不能把勾选框拉长。
+    assert a.evaluate("[...document.querySelectorAll('#sheet input[type=checkbox]')].every(x=>x.offsetWidth===20&&x.offsetHeight===20)")
+    a.select_option('#sheet select[name="mode"]', "readonly")
     form(a,"#sheet",name="示例只读助手",password=PW)
     assert code(a).startswith("money_agent_")
     expect(a.locator("#account")).to_contain_text("示例只读助手")
     a.locator("[data-focus^=agent]").first.click()
     expect(a.locator("[data-focus^=agent]")).to_have_count(0)
+    # 测试一键「日常记账」快捷授权（全账本 + 不限时间 + 记账/改账/备注）
+    a.click("[data-focus=grant]")
+    a.select_option('#sheet select[name="mode"]', "daily")
+    form(a, "#sheet", name="全能记账助手", password=PW)
+    assert code(a).startswith("money_agent_")
+    expect(a.locator("#account")).to_contain_text("全能记账助手")
+    expect(a.locator("#account")).to_contain_text("全部账本 · 全部时间 · 记账 / 改账 / 备注")
+    a.locator("[data-focus^=agent]").first.click()
+    expect(a.locator("[data-focus^=agent]")).to_have_count(0)
     print("MCP web grant & revoke OK",flush=True)
+    client = a.request.post(base + "/oauth/register", data={"client_name": "示例智能体", "redirect_uris": ["http://127.0.0.1/callback"]}).json()
+    consent = browser.new_page(storage_state=a.context.storage_state())
+    consent.set_default_timeout(8500)
+    consent.on("pageerror", lambda err: errors.append(str(err)))
+    for width, theme in ((1100, "dark"), (390, "light"), (320, "light")):
+        consent.set_viewport_size({"width": width, "height": 720})
+        consent.emulate_media(color_scheme=theme)
+        consent.goto(base + "/oauth/authorize?" + urlencode({"response_type": "code", "client_id": client["client_id"], "redirect_uri": "http://127.0.0.1:4399/callback", "code_challenge": "a" * 43, "code_challenge_method": "S256"}))
+        consent.click(".oauth-mode:has([value=custom])")
+        expect(consent.locator("button[type=submit]")).to_be_in_viewport(ratio=1)
+        assert consent.evaluate("[...document.querySelectorAll('.switch')].every(x=>x.offsetWidth===46&&x.offsetHeight===28)")
+        assert consent.evaluate("[...document.querySelectorAll('.icon use')].every(x=>document.querySelector(x.getAttribute('href')))")
+        snap(consent, f"oauth-{width}-{theme}")
+    consent.uncheck("[name=can_categorize]")
+    expect(consent.locator("[name=can_edit]")).not_to_be_checked()
+    consent.close()
+    print("OAuth consent page OK", flush=True)
     # 在设置页换账本，账号区要跟着换。
     a.click("#rail-book")
     a.click("[data-focus=create]")

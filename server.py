@@ -270,7 +270,7 @@ def create_app(folder=None, *, hosted=None):
             except ValueError:
                 return failure(400, "请求不正确")
             except HTTPException as e:
-                return failure(e.status_code, e.detail)
+                return failure(e.status_code, e.detail, e.headers)
         response = await call_next(request)
         response.headers.update(
             {
@@ -294,19 +294,24 @@ def create_app(folder=None, *, hosted=None):
         ],
     )
 
-    def failure(status, detail):
+    def failure(status, detail, headers=None):
+        resp_headers = {"Cache-Control": "no-store"}
+        if headers:
+            resp_headers.update(headers)
         return JSONResponse(
             {"message": detail, "detail": detail},
             status_code=status,
-            headers={"Cache-Control": "no-store"},
+            headers=resp_headers,
         )
 
     @app.exception_handler(HTTPException)
     async def error(request, exc):
-        return failure(exc.status_code, exc.detail)
+        return failure(exc.status_code, exc.detail, exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
+        if request.url.path.startswith("/api/oauth/"):
+            return failure(422, "请核对授权请求参数")
         if request.url.path.startswith(("/api/auth/", "/api/account", "/api/admin")):
             fields = {str(e["loc"][-1]) for e in exc.errors() if e["loc"]}
             if "username" in fields:
@@ -619,7 +624,7 @@ def create_app(folder=None, *, hosted=None):
                     """select coalesce(a.original,e.category) from entries e
                   left join agent_previous_category a on a.entry_id=e.id
                   left join agent_original_match m on m.entry_id=e.id
-                  where user_id=? and book_id=0 and coalesce(m.prev_merchant,e.merchant)=? and coalesce(m.prev_kind,e.kind)='expense'
+                  where user_id=? and book_id=0 and e.source!='agent' and coalesce(m.prev_merchant,e.merchant)=? and coalesce(m.prev_kind,e.kind)='expense'
                   and coalesce(a.original,e.category)!='其他' and deleted=0 order by coalesce(m.prev_time,e.time) desc,id desc limit 1""",
                     (
                         uid,

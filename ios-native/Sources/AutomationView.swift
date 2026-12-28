@@ -142,18 +142,47 @@ private struct SetupFirst: View {
 
 // MARK: MCP 接入
 
-private enum GrantRight: Int, CaseIterable, Identifiable {
-    case read, categorize, edit
+private enum GrantTimeScope: Int, CaseIterable, Identifiable {
+    case month, year, all
     var id: Self { self }
-    init(_ grant: AgentGrant) { self = grant.canEdit ? .edit : grant.canCategorize ? .categorize : .read }
-    var name: String { switch self { case .read: "只读"; case .categorize: "整理分类"; case .edit: "修改流水" } }
-    var detail: String {
+    var name: String { switch self { case .month: "指定月份"; case .year: "指定年份"; case .all: "不限时间" } }
+}
+
+private enum GrantPreset: Int, CaseIterable, Identifiable {
+    case read, create, categorize, manage, full, custom
+    var id: Self { self }
+    var name: String {
         switch self {
-        case .read: "只能查看所选月份的汇总和明细，看不到备注。"
-        case .categorize: "可以直接批量修改分类，记元不会逐次请你确认。"
-        case .edit: "可以直接修改金额、商户、分类、类型和时间，记元不会逐次请你确认。不能新增或删除流水。"
+        case .read: "只读"
+        case .create: "记账"
+        case .categorize: "整理分类"
+        case .manage: "记账与改账"
+        case .full: "完全读写"
+        case .custom: "自定义"
         }
     }
+    var perms: AgentPermissions? {
+        switch self {
+        case .read: AgentPermissions()
+        case .create: AgentPermissions(canCreate: true)
+        case .categorize: AgentPermissions(canCategorize: true)
+        case .manage: AgentPermissions(canCreate: true, canCategorize: true, canEdit: true)
+        case .full: AgentPermissions(canCreate: true, canCategorize: true, canEdit: true, canDelete: true, canReadNotes: true)
+        case .custom: nil
+        }
+    }
+    static func match(_ p: AgentPermissions) -> GrantPreset {
+        for preset in [GrantPreset.read, .create, .categorize, .manage, .full] where preset.perms == p {
+            return preset
+        }
+        return .custom
+    }
+}
+
+private func grantPeriodLabel(_ period: String) -> String {
+    if period == "all" { return "全部时间" }
+    if period.count == 4 { return "\(period)年" }
+    return Day.monthName(period)
 }
 
 struct MCPView: View {
@@ -181,7 +210,7 @@ private struct MCPPage: View {
                     "记元不使用 OAuth。只支持 OAuth 或本地命令的应用暂时不能接入。",
                     "每个应用单独授权。授权码只填在密钥栏，不要发到对话里。"
                 ])
-            } footer: { Text("让你信任的智能体查看或整理账本。") }
+            } footer: { Text("让你信任的智能体查询、记账或整理账本。") }
                 .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
             if store.needsSetup { SetupFirst() } else {
                 Section {
@@ -200,7 +229,7 @@ private struct MCPPage: View {
                 } else if grants == nil {
                     HStack(spacing: 12) { ProgressView(); Text("正在读取授权").foregroundStyle(Color.quiet) }
                 }
-            } header: { Text("“\(store.latest(book).name)”的授权") } footer: {
+            } header: { Text("“\(store.latest(book).name)”及全账本授权") } footer: {
                 if store.origoAccount { Text("在元知修改密码不会撤销这些授权，需要在这里撤销。") }
             }
             .listRowBackground(Color.card).listRowSeparatorTint(.hairline).disabled(job.busy)
@@ -220,10 +249,11 @@ private struct MCPPage: View {
     }
 
     private func row(_ item: AgentGrant) -> some View {
-        HStack(spacing: 12) {
+        let prefix = item.allBooks ? "全部账本 · " : ""
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: item.name).foregroundStyle(Color.ink)
-                Text("\(Day.monthName(item.month)) · \(GrantRight(item).name)").font(.footnote).foregroundStyle(Color.quiet)
+                Text("\(prefix)\(grantPeriodLabel(item.month)) · \(item.permissions.summary)").font(.footnote).foregroundStyle(Color.quiet)
                 Text("\(Day.text(Date(timeIntervalSince1970: Double(item.expiresAt))).prefix(16).replacingOccurrences(of: "T", with: " ")) 到期")
                     .font(.footnote).monospacedDigit().foregroundStyle(Color.quiet)
             }.accessibilityElement(children: .combine)
@@ -237,7 +267,7 @@ private struct MCPPage: View {
         loader.cancel()
         loader.run(store) { try await $0.grants() } done: { list in
             guard store.book.id == book.id else { return }
-            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy) { grants = list.filter { $0.bookId == book.id } }
+            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy) { grants = list.filter { $0.allBooks || $0.bookId == book.id } }
         }
     }
     private func revoke(_ item: AgentGrant) {
@@ -255,8 +285,12 @@ private struct GrantSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var allBooks = false
+    @State private var timeScope = GrantTimeScope.month
     @State private var month = ""
-    @State private var right = GrantRight.read
+    @State private var year = ""
+    @State private var preset = GrantPreset.read
+    @State private var perms = AgentPermissions()
     @State private var hours = 24
     @State private var password = ""
     @State private var code = ""
@@ -266,44 +300,81 @@ private struct GrantSheet: View {
     @State private var job = Submission()
     @FocusState private var focus: AccountField?
 
+    private var periodValue: String {
+        switch timeScope {
+        case .month: month
+        case .year: year
+        case .all: "all"
+        }
+    }
+
     private var nameError: String? {
         name.tidy.isEmpty ? "请填写应用名" : name.tidy.unicodeScalars.count > 40 ? "最多 40 个字" : nil
     }
 
+    private var yearInt: Int { Int(year) ?? Int(store.month.prefix(4)) ?? 2026 }
+
     var body: some View {
         NavigationStack {
             if let token {
+                let scopeText = "\(allBooks ? "全部账本" : store.latest(book).name) · \(grantPeriodLabel(periodValue)) · \(perms.summary)"
                 SecretView(title: "保存授权码", code: token, copy: "复制授权码",
                            intro: "把授权码填进“\(name.tidy)”的 Bearer Token 栏。只显示这一次。",
-                           note: "\(store.latest(book).name) · \(Day.monthName(month)) · \(right.name)。丢失后请撤销，再重新授权。") { dismiss() }
+                           note: "\(scopeText)。丢失后请撤销，再重新授权。") { dismiss() }
             } else { form }
         }
         .modifier(Shield()).tint(.clay)
         .interactiveDismissDisabled(job.busy || token != nil)
-        .onAppear { if month.isEmpty { month = store.month } }
+        .onAppear {
+            if month.isEmpty { month = store.month }
+            if year.isEmpty { year = String(store.month.prefix(4)) }
+        }
         // 验证码只能用一次，失败后重新填写。
         .onChange(of: job.error) { if job.error != nil { code = "" } }
+        .onChange(of: preset) {
+            if let p = preset.perms { perms = p }
+        }
     }
 
     private var form: some View {
         Form {
             Section {
                 AccountInput(title: "应用名", text: $name, field: .name, focus: $focus, error: tried ? nameError : nil, next: .current, submit: submit)
-                LabeledContent("账本", value: store.latest(book).name)
-                Button { focus = nil; picking = true } label: {
-                    LabeledContent { Text(month.isEmpty ? "" : Day.monthName(month)).foregroundStyle(Color.clayText) } label: { Text("月份").foregroundStyle(Color.ink) }
-                        .contentShape(.rect)
+                Picker("账本范围", selection: $allBooks) {
+                    Text("仅“\(store.latest(book).name)”").tag(false)
+                    Text("全部账本").tag(true)
                 }
-                .popover(isPresented: $picking) { MonthPicker(current: month) { month = $0 }.presentationCompactAdaptation(.popover) }
+                Picker("时间范围", selection: $timeScope) {
+                    ForEach(GrantTimeScope.allCases) { Text($0.name).tag($0) }
+                }
+                if timeScope == .month {
+                    Button { focus = nil; picking = true } label: {
+                        LabeledContent { Text(month.isEmpty ? "" : Day.monthName(month)).foregroundStyle(Color.clayText) } label: { Text("月份").foregroundStyle(Color.ink) }
+                            .contentShape(.rect)
+                    }
+                    .popover(isPresented: $picking) { MonthPicker(current: month) { month = $0 }.presentationCompactAdaptation(.popover) }
+                } else if timeScope == .year {
+                    Stepper("\(yearInt) 年", value: Binding(get: { yearInt }, set: { year = String(max(1000, min(9999, $0))) }), in: 2000...2100)
+                }
                 Picker("有效期", selection: $hours) {
-                    Text("24 小时").tag(24); Text("7 天").tag(168); Text("30 天").tag(720)
+                    Text("24 小时").tag(24); Text("7 天").tag(168); Text("30 天").tag(720); Text("90 天").tag(2160); Text("365 天").tag(8760)
                 }
             }.listRowBackground(Color.card).listRowSeparatorTint(.hairline)
             Section {
-                Picker("权限", selection: $right) { ForEach(GrantRight.allCases) { Text($0.name).tag($0) } }
-                if right == .read { Text(right.detail).font(.subheadline).foregroundStyle(Color.quiet) } else {
-                    Label(right.detail, systemImage: "exclamationmark.triangle").font(.subheadline)
-                        .foregroundStyle(Color.warnInk).listRowBackground(Color.warnSoft)
+                Picker("权限预设", selection: $preset) { ForEach(GrantPreset.allCases) { Text($0.name).tag($0) } }
+                Toggle("新增流水", isOn: permBinding(\.canCreate))
+                Toggle("整理分类", isOn: permBinding(\.canCategorize))
+                Toggle("修改流水与确认到账", isOn: permBinding(\.canEdit))
+                Toggle("软删除流水", isOn: permBinding(\.canDelete))
+                Toggle("读取和修改备注", isOn: permBinding(\.canReadNotes))
+                if perms.hasWrite {
+                    Label("智能体持有写入授权后可直接提交，记元不会逐次弹窗，所有写入均记入安全记录。", systemImage: "exclamationmark.triangle")
+                        .font(.subheadline).foregroundStyle(Color.warnInk).listRowBackground(Color.warnSoft)
+                } else {
+                    Text(perms.canReadNotes
+                         ? "只读权限，可查看授权范围内的汇总、明细、备注、分类和待收款。"
+                         : "只读权限，可查看授权范围内的汇总、明细、分类和待收款，看不到备注。")
+                        .font(.subheadline).foregroundStyle(Color.quiet)
                 }
             }.listRowBackground(Color.card).listRowSeparatorTint(.hairline)
             Section {
@@ -323,20 +394,34 @@ private struct GrantSheet: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(job.busy) } }
     }
 
+    private func permBinding(_ keyPath: WritableKeyPath<AgentPermissions, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { perms[keyPath: keyPath] },
+            set: { val in
+                var next = perms
+                next[keyPath: keyPath] = val
+                if keyPath == \.canEdit && val { next.canCategorize = true }
+                if keyPath == \.canCategorize && !val { next.canEdit = false }
+                perms = next
+                preset = GrantPreset.match(next)
+            }
+        )
+    }
+
     private func submit() {
         guard !job.busy else { return }
         tried = true
         if nameError != nil { focus = .name; return }
         if password.isEmpty { focus = .current; return }
-        guard store.book.id == book.id else { job.error = "账本已切换，请关闭后重新授权。"; return }
+        if !allBooks, store.book.id != book.id { job.error = "账本已切换，请关闭后重新授权。"; return }
         focus = nil
-        let name = name.tidy, month = month, right = right, hours = hours, bookId = book.id
+        let name = name.tidy, period = periodValue, allBooks = allBooks, perms = perms, hours = hours, bookId = book.id
         let password = password, code = store.origoAccount ? code.tidy : ""
         job.run(store, unsure: "授权可能已生成，请关闭后核对列表，撤销多余的授权。") {
-            try await $0.grant(name: name, month: month, bookId: bookId, hours: hours, canCategorize: right != .read, canEdit: right == .edit, password: password, code: code)
+            try await $0.grant(name: name, month: period, bookId: bookId, allBooks: allBooks, hours: hours, perms: perms, password: password, code: code)
         } done: { value in
             self.password = ""; self.code = ""
-            guard store.book.id == bookId else { job.error = "账本已切换，请关闭后核对授权。"; return }
+            if !allBooks, store.book.id != bookId { job.error = "账本已切换，请关闭后核对授权。"; return }
             token = value
         }
     }

@@ -1,5 +1,11 @@
 # 开发记录
 
+## 2026-12-28 · 智能体授权页改版（本地，待发布）
+
+- 原因：`.field input` 的文本框样式误套到勾选框，授权页和设置里的授权弹窗都被拉成长条。授权页没有内嵌图标，下拉箭头不显示。
+- 改动：文本框样式排除勾选框。授权页改为连接双方标识、带图标的三种方式、列表式范围和权限开关，操作按钮固定在底部。授权参数和服务端不变。
+- 验证：隔离演示库走通日常、只读、自定义、拒绝和无效客户端，提交内容与界面一致。320、390、1100 宽度深浅色已实看，网页检查和 127 项测试通过。未测 Safari 和真实智能体。
+
 ## 2026-12-28 · 说明 Android 识图组件的统计
 
 - 原因：ML Kit 会向谷歌发送诊断和使用统计，条款要求告知用户，原说明只写了本机识图。
@@ -73,3 +79,21 @@
 - 原因：真机实测微信发红包不会停留「支付成功」页，旧版还存在防抖饿死、容器 `contentDescription` 漏采与误杀词；同时官网缺少 iPhone 快捷指令与 Android 自动记账配置说明。
 - 改动：Android 升级至 1.9.6（21），优化无障碍节流/采集/红包与转账识别并新增可选通知监听通道（微信精确标题白名单、银行短信默认关闭且屏蔽校验码、锁屏回退通知脱敏），详见 [android-native/Log.md](android-native/Log.md)。同步更新 [docs/account.md](docs/account.md)、[android-native/README.md](android-native/README.md)，并在私有运维工程 `deploy/site-src/` 为官网新增 `#auto` 分段配置指南与 `#help` 常见问题。
 - 结果：30 项安卓单测、Release 1.9.6（21）签名校验与 Android 测试机原地覆盖安装（数据保留、冷启动无崩溃）通过；官网 `pnpm build`、严格 CSP 预渲染、桌面 1360px 与移动 390px 无溢出及独立复审通过，已发布至正式官网 `https://money.origo.xin/#auto`（公网 `verify_site.py` 与浏览器验收通过，后端与数据未触碰，详情见私有运维仓库日志）。
+
+## 2026-12-28 · MCP 与 Agent REST API 全功能升级（服务端与三端）
+
+- 原因：原有 MCP 与 Agent API 仅限单账本单月、不支持新增/删除/搜索/年度与分类统计/待收款确认，且 REST 缺少单笔更新端点，无法满足日常智能体记账与完整对账需求。
+- 改动：
+  - 服务端（`agent_api.py`、`money_mcp.py`、`server.py`）：`agent_keys` 无损新增 `all_books`、`can_create`、`can_delete`、`can_read_notes`，时间范围扩展支持 `YYYY-MM` / `YYYY` / `all`，有效期支持 1–8760 小时。MCP 扩展至 13 个动态按权暴露工具（`get_scope`、`month_summary`、`year_summary`、`list_entries`、`get_entry`、`list_categories`、`list_receivables`、`create_entry`、`create_entries`、`categorize_entries`、`update_entry`、`settle_receivable`、`delete_entry`），REST `/api/agent/v1` 与 OpenAPI schema 实现一一对应；写操作默认预览（`commit=false`）、支持 `request_id` 幂等与 60 秒近时同额防重、`source='agent'` 不污染快捷指令分类学习。
+  - 三端与文档：Web（`web/account.js`、`web/forms.js`、`web/model.js`、`web/styles.css`）、iOS（`API.swift`、`AutomationView.swift`、`Ledger.swift`）、Android（`Api.kt`、`McpSettings.kt`、`Ledger.kt`）同步升级授权 UI、来源标签「智能体」及 `Day.monthName` 边界兜底；更新 `AgentAPI.md`、`docs/account.md`、`contract.md`。
+  - 独立复审后修复：补齐 `settle_receivable` 的 `can_read_notes` 权限校验、`_find_duplicates` 叠加令牌时间范围与区分普通转账/待收款、批内防重改为纯 `timedelta` 避免极值日期 500、待收款拼接前缀后 500 字上限校验、MCP `arguments: null` 兼容、Web 月份严格正则及移动端只读+备注提示文案。
+- 结果：Python 126 项测试与 Ruff 通过；Playwright `check_account_ui.py`（含全账本全时段权限授权回归）与 `check_ui.py` 通过；Android `:app:testDebugUnitTest` 与 `:app:compileDebugKotlin` 通过；iOS 模拟器 Debug 构建通过。未发布生产服务端或真机安装包（升级时需先升服务端再升客户端，签发 `all`/`YYYY` 授权前确保旧版 iOS 已升级）。
+
+## 2026-12-28 · MCP OAuth 2.1 一键登录与简化授权页
+
+- 原因：手动接入 MCP 需填写多项范围/权限、输入密码、复制地址与令牌并手拼 `Bearer ` 前缀，门槛偏高。
+- 改动：
+  - 新增 `oauth_mcp.py` 并在 `agent_api.py` 挂载，实现标准 MCP OAuth 2.1（PKCE S256）：RFC 9728（`/.well-known/oauth-protected-resource` 与 `/api/agent/v1/mcp` 子路径）、RFC 8414（`/.well-known/oauth-authorization-server`）、动态客户端注册（`POST /oauth/register`）、授权同意页（`GET /oauth/authorize` + `web/oauth.html` + `web/oauth.js` + `POST /api/oauth/approve`）、单次消费令牌换取（`POST /oauth/token`，直接签发并纳入 `agent_keys` 统一撤销管理）与 RFC 7009 撤销（`POST /oauth/revoke`）；`server.py` 的 `failure()` 保留 `WWW-Authenticate` 响应头。
+  - `agent_api.py` 同时兼容裸传 `Authorization: money_agent_...`（`HTTPBearer(auto_error=False)`）；网页「设置 → 智能体」弹窗精简为「本月只读 / 日常记账 / 自定义」三档，并增加一键「复制 Bearer 头」。同步更新 `AgentAPI.md` 与 `deploy/stage.sh`。
+  - 独立安全复审后修复：`redirect_uri` 拒绝反斜杠与 userinfo 防 WHATWG/urlsplit 解析差异开放重定向、RFC 8252 loopback 端口重连兼容、新增 `revoke_oauth_codes` 触发器在改密/停用时撤销挂起码、流式 16 KiB 请求体硬限、`Host` 头合法性校验及 `web/oauth.js` 自建站登录入口与 401 回退处理。
+- 结果：Python 127 项单测与 Ruff 通过，Playwright `check_account_ui.py` 与 `check_ui.py` 通过；已作为 `20261228-200738` 上线至 `money.origo.xin`，公网 OAuth 2.1 发现端点与网页资源校验通过。

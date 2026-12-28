@@ -178,19 +178,27 @@ class Api(private val tokens: TokenStore,private val origin:String=BuildConfig.A
         return decode {
             val all = JSONArray(text)
             List(all.length()) { all.getJSONObject(it) }
-                .filter { it.getLong("book_id") == bookId }
+                .filter { it.optBoolean("all_books", false) || it.getLong("book_id") == bookId }
                 .map {
-                    AgentGrant(it.getLong("id"), it.getString("name"), it.getString("month"),
-                        it.getLong("expires_at"), when {
-                            it.getBoolean("can_edit") -> GrantScope.Edit
-                            it.getBoolean("can_categorize") -> GrantScope.Category
-                            else -> GrantScope.Read
-                        })
+                    AgentGrant(
+                        id = it.getLong("id"),
+                        name = it.getString("name"),
+                        month = it.getString("month"),
+                        expires = it.getLong("expires_at"),
+                        allBooks = it.optBoolean("all_books", false),
+                        perms = GrantPermissions(
+                            canCreate = it.optBoolean("can_create", false),
+                            canCategorize = it.optBoolean("can_categorize", false),
+                            canEdit = it.optBoolean("can_edit", false),
+                            canDelete = it.optBoolean("can_delete", false),
+                            canReadNotes = it.optBoolean("can_read_notes", false)
+                        )
+                    )
                 }
         }
     }
 
-    suspend fun issueGrant(bookId: Long, name: String, month: String, scope: GrantScope, hours: Int,
+    suspend fun issueGrant(bookId: Long, allBooks: Boolean, name: String, month: String, perms: GrantPermissions, hours: Int,
                            unified: Boolean, password: String, code: String): String {
         val session = tokens.read() ?: throw ApiError(401, "请先登录")
         val proof = if (unified) {
@@ -199,15 +207,26 @@ class Api(private val tokens: TokenStore,private val origin:String=BuildConfig.A
             val reply = send("/account/reauth", "POST", auth.toString().toByteArray(), token = session)
             decode { JSONObject(reply).getString("proof") }
         } else password
+        val targetBook = if (allBooks) 0L else bookId
+        val effCategorize = perms.effectiveCategorize
         val body = JSONObject().put("password", proof).put("month", month).put("name", name.trim())
-            .put("book_id", bookId).put("hours", hours).put("can_edit", scope == GrantScope.Edit)
-            .put("can_categorize", scope != GrantScope.Read)
+            .put("book_id", targetBook).put("all_books", allBooks).put("hours", hours)
+            .put("can_create", perms.canCreate)
+            .put("can_categorize", effCategorize)
+            .put("can_edit", perms.canEdit)
+            .put("can_delete", perms.canDelete)
+            .put("can_read_notes", perms.canReadNotes)
         val reply = send("/account/agents", "POST", body.toString().toByteArray(), token = session)
         return decode {
             val issued = JSONObject(reply)
-            if (issued.getLong("book_id") != bookId || issued.getString("month") != month ||
-                issued.getBoolean("can_edit") != (scope == GrantScope.Edit) ||
-                issued.getBoolean("can_categorize") != (scope != GrantScope.Read) ||
+            if (issued.getLong("book_id") != targetBook ||
+                issued.optBoolean("all_books", false) != allBooks ||
+                issued.getString("month") != month ||
+                issued.optBoolean("can_create", false) != perms.canCreate ||
+                issued.optBoolean("can_edit", false) != perms.canEdit ||
+                issued.optBoolean("can_categorize", false) != effCategorize ||
+                issued.optBoolean("can_delete", false) != perms.canDelete ||
+                issued.optBoolean("can_read_notes", false) != perms.canReadNotes ||
                 issued.getString("token").isBlank()) {
                 throw ApiError(null, "授权范围与请求不符，请关闭后核对并撤销异常授权。")
             }

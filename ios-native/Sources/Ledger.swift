@@ -50,7 +50,7 @@ extension Fields {
     }
 }
 
-func sourceLabel(_ source: String) -> String { ["manual": "手动", "xiaobu": "账单导入", "shortcut": "快捷指令", "reconcile": "对账补录"][source] ?? "未知" }
+func sourceLabel(_ source: String) -> String { ["manual": "手动", "xiaobu": "账单导入", "shortcut": "快捷指令", "reconcile": "对账补录", "agent": "智能体"][source] ?? "未知" }
 /// 记下这笔的设备，服务端没有记录时为未知。
 func deviceLabel(_ device: String?) -> String {
     let name = (device ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -142,6 +142,7 @@ enum Day {
     }
     static func monthName(_ month: String) -> String {
         let p = month.split(separator: "-").compactMap { Int($0) }
+        guard p.count >= 2 else { return month }
         return "\(p[0])年\(p[1])月"
     }
     static func name(_ day: String, year: Bool = false) -> String {

@@ -360,11 +360,55 @@ struct API {
     }
 }
 
+struct AgentPermissions: Hashable {
+    var canCreate = false
+    var canCategorize = false
+    var canEdit = false
+    var canDelete = false
+    var canReadNotes = false
+
+    var effectiveCategorize: Bool { canCategorize || canEdit }
+    var hasWrite: Bool { canCreate || effectiveCategorize || canEdit || canDelete }
+    var summary: String {
+        var tags: [String] = []
+        if canCreate { tags.append("记账") }
+        if canEdit { tags.append("改账") }
+        else if canCategorize { tags.append("改分类") }
+        if canDelete { tags.append("删除") }
+        if canReadNotes { tags.append("备注") }
+        return tags.isEmpty ? "只读" : tags.joined(separator: " / ")
+    }
+}
+
 struct AgentGrant: Decodable, Identifiable {
     let id, bookId: Int
+    let allBooks: Bool
     let name, month: String
-    let canEdit, canCategorize: Bool
+    let canCreate, canEdit, canCategorize, canDelete, canReadNotes: Bool
     let expiresAt: Int
+
+    var permissions: AgentPermissions {
+        AgentPermissions(canCreate: canCreate, canCategorize: canCategorize, canEdit: canEdit, canDelete: canDelete, canReadNotes: canReadNotes)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, bookId, allBooks, name, month, canCreate, canEdit, canCategorize, canDelete, canReadNotes, expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        bookId = try c.decode(Int.self, forKey: .bookId)
+        allBooks = try c.decodeIfPresent(Bool.self, forKey: .allBooks) ?? false
+        name = try c.decode(String.self, forKey: .name)
+        month = try c.decode(String.self, forKey: .month)
+        canCreate = try c.decodeIfPresent(Bool.self, forKey: .canCreate) ?? false
+        canEdit = try c.decodeIfPresent(Bool.self, forKey: .canEdit) ?? false
+        canCategorize = try c.decodeIfPresent(Bool.self, forKey: .canCategorize) ?? false
+        canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? false
+        canReadNotes = try c.decodeIfPresent(Bool.self, forKey: .canReadNotes) ?? false
+        expiresAt = try c.decode(Int.self, forKey: .expiresAt)
+    }
 }
 
 extension API {
@@ -395,19 +439,30 @@ extension API {
         try decode(await send("account/agents"))
     }
 
-    func grant(name: String, month: String, bookId: Int, hours: Int, canCategorize: Bool, canEdit: Bool,
+    func grant(name: String, month: String, bookId: Int, allBooks: Bool, hours: Int, perms: AgentPermissions,
                password: String, code: String) async throws -> String {
         struct Issued: Decodable {
             let token, month: String
             let bookId: Int
-            let canEdit, canCategorize: Bool
+            let allBooks, canCreate, canEdit, canCategorize, canDelete, canReadNotes: Bool?
         }
         let proof = try await confirmation(password, code: code)
-        let body: [String: Any] = ["name": name, "month": month, "book_id": bookId, "hours": hours,
-                                   "can_categorize": canCategorize || canEdit, "can_edit": canEdit, "password": proof]
+        let targetBook = allBooks ? 0 : bookId
+        let body: [String: Any] = [
+            "name": name, "month": month, "book_id": targetBook, "all_books": allBooks, "hours": hours,
+            "can_create": perms.canCreate, "can_categorize": perms.effectiveCategorize, "can_edit": perms.canEdit,
+            "can_delete": perms.canDelete, "can_read_notes": perms.canReadNotes, "password": proof
+        ]
         let issued: Issued = try decode(await send("account/agents", "POST", body: JSONSerialization.data(withJSONObject: body)))
-        guard issued.bookId == bookId, issued.month == month, issued.canEdit == canEdit,
-              issued.canCategorize == (canCategorize || canEdit), !issued.token.isEmpty else {
+        guard issued.bookId == targetBook,
+              (issued.allBooks ?? false) == allBooks,
+              issued.month == month,
+              (issued.canCreate ?? false) == perms.canCreate,
+              (issued.canEdit ?? false) == perms.canEdit,
+              (issued.canCategorize ?? false) == perms.effectiveCategorize,
+              (issued.canDelete ?? false) == perms.canDelete,
+              (issued.canReadNotes ?? false) == perms.canReadNotes,
+              !issued.token.isEmpty else {
             throw APIError(status: nil, message: "授权范围与请求不符，请核对并撤销异常授权。")
         }
         return issued.token

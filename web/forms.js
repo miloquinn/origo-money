@@ -37,8 +37,22 @@ export const code = (name, label, extra) => ({
 });
 
 let serial = 0;
-function field({ name, label, hint, check, trim, choices, id = `x-${++serial}`, type = 'text', ...attrs }) {
+function field({ name, label, hint, check, trim, choices, checks, id = `x-${++serial}`, type = 'text', ...attrs }) {
   const error = h('p', { id: `${id}-error`, class: 'field-error' });
+  if (checks) {
+    const boxes = checks.map(([key, text, checked]) => {
+      const box = h('input', { type: 'checkbox', name: key, checked: Boolean(checked) });
+      return { key, box, node: h('label', { class: 'check compact' }, box, h('span', {}, text)) };
+    });
+    return {
+      name, input: boxes[0]?.box,
+      read: () => Object.fromEntries(boxes.map(x => [x.key, x.box.checked])),
+      valid(value) { const message = check?.(value) || ''; error.textContent = message; return !message; },
+      node: h('div', { class: 'field', 'data-field': name }, h('label', {}, label),
+        h('div', { class: 'check-grid' }, boxes.map(x => x.node)),
+        hint && h('p', { id: `${id}-hint`, class: 'field-hint' }, hint), error)
+    };
+  }
   const input = choices ? h('select',{id,name},choices.map(([value,label]) => h('option',{value},label))) : h('input', { id, name, type, 'aria-describedby': `${hint ? `${id}-hint ` : ''}${id}-error`, ...attrs });
   const mark = message => {
     error.textContent = message;
@@ -58,13 +72,13 @@ function field({ name, label, hint, check, trim, choices, id = `x-${++serial}`, 
     name, input,
     read: () => trim ? input.value.trim() : input.value,
     valid(value) { const message = check?.(value) || ''; mark(message); return !message; },
-    node: h('div', { class: 'field' }, h('label', { for: id }, label), reveal ? h('div', { class: 'with-action' }, input, reveal) : choices ? h('div', { class: 'select' }, input, icon('down')) : input,
+    node: h('div', { class: 'field', 'data-field': name }, h('label', { for: id }, label), reveal ? h('div', { class: 'with-action' }, input, reveal) : choices ? h('div', { class: 'select' }, input, icon('down')) : input,
       hint && h('p', { id: `${id}-hint`, class: 'field-hint' }, hint), error)
   };
 }
 
 // 登录页和账号弹窗共用。account 让密码管理器知道正在处理哪个账号。
-export function buildForm({ id, className, fields = [], account, action, busy = '正在提交', danger, submitId, onsubmit, cancel }) {
+export function buildForm({ id, className, fields = [], account, action, busy = '正在提交', danger, submitId, onsubmit, cancel, setup }) {
   const items = fields.map(field);
   const error = h('p', { class: 'field-error form-error', role: 'alert' });
   const submit = h('button', { id: submitId, type: 'submit', class: `btn primary${danger ? ' danger' : ''}` }, action);
@@ -72,12 +86,13 @@ export function buildForm({ id, className, fields = [], account, action, busy = 
   const form = h('form', { id, class: className, novalidate: true },
     account && h('input', { type: 'text', autocomplete: 'username', value: account, hidden: true, readonly: true }),
     items.map(x => x.node), error, h('div', { class: 'form-actions' }, back, submit));
+  setup?.(form);
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (submit.disabled) return;
     error.textContent = '';
     const values = Object.fromEntries(items.map(x => [x.name, x.read()]));
-    const bad = items.filter(x => !x.valid(values[x.name]));
+    const bad = items.filter(x => !x.node.hidden && !x.valid(values[x.name]));
     if (bad.length) return bad[0].input.focus();
     form.dataset.busy = ''; if (back) back.disabled = true;
     setBusy(submit, true, busy);
@@ -150,7 +165,7 @@ function endSecret() {
   if (secret.open) secret.close();
   secret.replaceChildren();
 }
-export function showSecret({ title, value, text, confirm = '我已保存好' }) {
+export function showSecret({ title, value, text, confirm = '我已保存好', extraCopy }) {
   return new Promise(resolve => {
     const shown = h('code', { class: 'secret-code', tabindex: '0', 'aria-label': title }, value);
     const status = h('p', { class: 'field-hint', role: 'status' });
@@ -159,9 +174,13 @@ export function showSecret({ title, value, text, confirm = '我已保存好' }) 
       try { await navigator.clipboard.writeText(value); status.textContent = '已复制。'; }
       catch { getSelection().selectAllChildren(shown); status.textContent = '没有复制成功，已选中，请手动复制。'; }
     } }, '复制');
+    const extraBtn = extraCopy && h('button', { type: 'button', class: 'btn', onclick: async () => {
+      try { await navigator.clipboard.writeText(extraCopy.value); status.textContent = `已复制${extraCopy.label}。`; }
+      catch { status.textContent = '没有复制成功，请手动复制。'; }
+    } }, `复制${extraCopy.label}`);
     secret.replaceChildren(h('h2', { id: 'secret-title' }, title), h('p', { class: 'muted' }, text), shown, status,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: e => { done.disabled = !e.target.checked; } }), h('span', {}, confirm)),
-      h('div', { class: 'form-actions' }, copy, done));
+      h('div', { class: 'form-actions' }, extraBtn, copy, done));
     pending = resolve;
     if (!secret.open) secret.showModal();
     copy.focus();
