@@ -1,4 +1,4 @@
-import { $, h, setBusy } from './dom.js';
+import { $, h, icon, setBusy } from './dom.js';
 
 /* 字段规则与服务端一致，密码保持原样，不去空格。 */
 const size = value => [...value].length;
@@ -58,7 +58,7 @@ function field({ name, label, hint, check, trim, choices, id = `x-${++serial}`, 
     name, input,
     read: () => trim ? input.value.trim() : input.value,
     valid(value) { const message = check?.(value) || ''; mark(message); return !message; },
-    node: h('div', { class: 'field' }, h('label', { for: id }, label), reveal ? h('div', { class: 'with-action' }, input, reveal) : input,
+    node: h('div', { class: 'field' }, h('label', { for: id }, label), reveal ? h('div', { class: 'with-action' }, input, reveal) : choices ? h('div', { class: 'select' }, input, icon('down')) : input,
       hint && h('p', { id: `${id}-hint`, class: 'field-hint' }, hint), error)
   };
 }
@@ -99,8 +99,26 @@ export function buildForm({ id, className, fields = [], account, action, busy = 
 /* 账号弹窗 */
 const sheet = $('#sheet');
 sheet.addEventListener('cancel', e => { if ($('[data-busy]', sheet)) e.preventDefault(); });
-sheet.addEventListener('close', () => { if (!sheet.open) sheet.replaceChildren(); });
+sheet.addEventListener('close', () => { if (!sheet.open) { sheet.replaceChildren(); unpin(); } });
+// 下拉菜单样式的弹窗：贴在触发按钮下方，点外面关闭。
+let anchor = null;
+function place() {
+  const button = anchor?.();
+  if (!button) return;
+  const box = button.getBoundingClientRect(), width = Math.min(320, innerWidth - 24);
+  sheet.style.setProperty('--menu-width', `${width}px`);
+  sheet.style.setProperty('--menu-left', `${Math.max(12, Math.min(box.left, innerWidth - width - 12))}px`);
+  sheet.style.setProperty('--menu-top', `${Math.max(12, box.bottom + 6)}px`);
+}
+function unpin() { anchor = null; sheet.classList.remove('menu'); }
+window.addEventListener('resize', place);
+// 起点和落点都在外面才关。放在 click 里关，触屏的这一下才不会落到底下的内容上。
+const outside = e => { const box = sheet.getBoundingClientRect(); return e.target === sheet && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom); };
+let pressedOutside = false;
+sheet.addEventListener('pointerdown', e => { pressedOutside = outside(e); });
+sheet.addEventListener('click', e => { if (anchor && pressedOutside && outside(e) && !$('[data-busy]', sheet)) sheet.close(); });
 export function openSheet({ title, text, onsubmit, ...form }) {
+  unpin();
   const body = buildForm({ ...form, cancel: () => sheet.close(), async onsubmit(values) {
     const done = await onsubmit(values);
     if (body.isConnected) sheet.close();
@@ -112,8 +130,11 @@ export function openSheet({ title, text, onsubmit, ...form }) {
 }
 
 // 自带内容的弹窗。内容里有 data-busy 时不能用 Esc 关闭。
-export function showSheet(node) {
+// under 返回触发按钮时，以下拉菜单显示。
+export function showSheet(node, under) {
+  unpin();
   sheet.replaceChildren(node);
+  if (under) { anchor = under; sheet.classList.add('menu'); place(); }
   if (!sheet.open) sheet.showModal();
 }
 export function closeSheet() { if (sheet.open) sheet.close(); }

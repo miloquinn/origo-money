@@ -61,6 +61,7 @@ def run(browser, base, token):
     a.wait_for_selector("[data-focus=admin]")
     a.wait_for_selector("[data-focus=shortcut-on]")
     snap(a, "account-setup")
+    expect(a.locator("#view-settings .setting:not(:has(> .tile))")).to_have_count(0)
     a.click("[data-focus=grant]")
     form(a,"#sheet",name="示例只读助手",password=PW)
     assert code(a).startswith("money_agent_")
@@ -68,6 +69,32 @@ def run(browser, base, token):
     a.locator("[data-focus^=agent]").first.click()
     expect(a.locator("[data-focus^=agent]")).to_have_count(0)
     print("MCP web grant & revoke OK",flush=True)
+    # 在设置页换账本，账号区要跟着换。
+    a.click("#rail-book")
+    a.click("[data-focus=create]")
+    form(a, "#sheet", name="演示公司")
+    expect(a.locator("#rail-book")).to_contain_text("演示公司")
+    expect(a.locator("#account")).to_contain_text("演示公司")
+    a.click("#rail-book")
+    a.locator("#sheet .book-item").first.click()
+    expect(a.locator("#account")).not_to_contain_text("演示公司")
+    expect(a.locator("#account")).to_contain_text("个人账本")
+    # 触屏点菜单外面只关闭菜单，不能点中下面的内容。
+    touch = browser.new_context(
+        viewport={"width": 390, "height": 844},
+        has_touch=True,
+        storage_state=a.context.storage_state(),
+    )
+    t = touch.new_page()
+    t.goto(base)
+    t.tap("#view-overview .book-switch")
+    expect(t.locator("#sheet.menu")).to_be_visible()
+    add = t.locator(".nav-add").bounding_box()
+    t.touchscreen.tap(add["x"] + add["width"] / 2, add["y"] + add["height"] / 2)
+    expect(t.locator("#sheet")).not_to_be_visible()
+    t.wait_for_timeout(400)
+    expect(t.locator("#editor")).not_to_be_visible()
+    touch.close()
     a.click("[data-focus=admin]")
     a.click("[data-focus=invite]")
     form(a, "#sheet", password=PW)

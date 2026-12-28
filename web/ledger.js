@@ -68,6 +68,7 @@ export function setupLedger(render) {
   const change = () => { limit = PAGE; render(); };
   $('#filter-category').closest('.select').after(h('label', { class: 'select' }, h('span', { class: 'sr' }, '渠道'),
     h('select', { id: 'filter-channel', onchange: e => { filter.channel = e.currentTarget.value; change(); } }), icon('down')));
+  $('#filter-open').addEventListener('click', () => openFilters($('#filter-open').getAttribute('aria-expanded') !== 'true'));
   let timer;
   $('#search').addEventListener('input', e => {
     clearTimeout(timer);
@@ -88,8 +89,13 @@ export function setFilter(next = {}) {
   $('#filter-pending').setAttribute('aria-pressed', String(filter.pending));
   categoryKey = channelKey = null;
 }
+// 只影响手机：筛选项平时收在按钮里。
+function openFilters(on) {
+  $('#filter-open').setAttribute('aria-expanded', String(on));
+  $('#filters').classList.toggle('open', on);
+}
 export function clearDay() { filter.day = ''; limit = PAGE; }
-export function resetLedger() { setFilter(); channelCache.clear(); $('#filter-channel').replaceChildren(); $('#ledger-list').replaceChildren(); $('#ledger-summary').replaceChildren(); $('#filter-category').replaceChildren(); $('#pending-count').textContent = ''; }
+export function resetLedger() { setFilter(); openFilters(false); channelCache.clear(); $('#filter-channel').replaceChildren(); $('#ledger-list').replaceChildren(); $('#ledger-summary').replaceChildren(); $('#filter-category').replaceChildren(); $('#pending-count').textContent = ''; }
 
 function syncCategories(entries) {
   const names = [...new Set(entries.map(e => e.category))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
@@ -126,6 +132,7 @@ export function renderLedger(state, actions) {
   const pending = matched.filter(e => m.isPending(e.note));
   $('#filter-pending').setAttribute('aria-pressed', String(filter.pending));
   $('#pending-count').textContent = `${pending.length} 笔`;
+  $('#filter-count').textContent = [filter.scope !== 'month', filter.kind, filter.category, filter.channel, filter.pending].filter(Boolean).length || '';
   const list = (filter.pending ? pending : matched).sort(m.newestFirst);
   const filtered = Boolean(filter.day || filter.kind || filter.category || filter.channel || filter.pending || filter.query.trim());
   const s = m.summarize(list);
@@ -142,7 +149,7 @@ export function renderLedger(state, actions) {
   const totals = new Map([...m.groupBy(list, m.dayOf)].map(([day, items]) => [day, m.summarize(items)]));
   const groups = [...m.groupBy(shown, m.dayOf)].map(([day, items]) => {
     const sum = totals.get(day);
-    return h('section', { class: 'day-group' },
+    return h('section', { class: `day-group${sum.count === 1 ? ' one' : ''}` },
       h('div', { class: 'day-head' }, h('h3', {}, m.dayLabel(day, filter.scope === 'all')),
         h('span', { class: 'num' }, [(sum.expense || sum.refund) && `净支出 ${m.money(sum.net)}`, sum.income && `收入 ${m.money(sum.income)}`].filter(Boolean).join('　'))),
       h('ul', {}, items.map(e => h('li', {}, row(e, state.editingId === e.id, actions)))));
@@ -164,9 +171,9 @@ function row(e, current, actions) {
   const money = h('span', { class: `e-money num${cls}` }, m.signedMoney(e));
   const cells = wide.matches
     ? [h('span', { class: 'e-meta e-time num' }, time), mark, h('span', { class: 'e-merchant' }, e.merchant), h('span', { class: 'e-meta' }, e.category),
-      h('span', { class: 'e-meta' }, e.note || ''), h('span', { class: 'e-kind' }, kind), money]
+      h('span', { class: 'e-meta e-note' }, e.note || ''), h('span', { class: 'e-kind' }, kind), money]
     : [mark, h('span', { class: 'e-merchant' }, e.merchant), money, h('span', { class: 'e-meta' }, [time, e.category, e.note].filter(Boolean).join(' · ')), kind && h('span', { class: 'e-kind' }, kind)];
-  return h('button', { type: 'button', class: 'entry', title, 'aria-current': current ? 'true' : null, data: { focus: `entry:${e.id}` }, onclick: () => actions.edit(e) }, cells);
+  return h('button', { type: 'button', class: `entry${wide.matches ? ' columns' : ''}`, title, 'aria-current': current ? 'true' : null, data: { focus: `entry:${e.id}` }, onclick: () => actions.edit(e) }, cells);
 }
 
 function empty(entries, filtered, month, actions) {

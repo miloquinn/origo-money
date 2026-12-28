@@ -1,4 +1,4 @@
-import { $, h, icon, replace } from './dom.js';
+import { $, categoryIcon, h, icon, replace, svg } from './dom.js';
 import { buildForm, closeSheet, showSheet } from './forms.js';
 import * as m from './model.js';
 import { categoryPanel, cover, isYearOpen, radios, resetYear, yearEntry, yearView } from './year.js';
@@ -23,13 +23,13 @@ export function renderOverview(root, state, actions) {
       list.some(e => e.kind === 'expense') && largest(list, actions)));
   } else {
     const list = entries.filter(e => m.monthOf(e) === month);
-    replace(root, book, yearEntry(entries, month),
-      monthCover(entries, list, month, trendPanel(entries, month, actions, redraw)),
-      list.length ? [calendar(list, month, actions), categoryPanel({
+    const spent = list.some(e => e.kind === 'expense');
+    replace(root, book, h('div', { class: 'overview-grid' }, monthCover(entries, list, month), dailyPanel(entries, list, month),
+      list.length ? [categoryPanel({
         title: '花在哪里', rows: m.categories(list), blank: '这个月没有支出或退款。',
         expanded, toggle: () => { expanded = !expanded; redraw(); }, open: r => actions.openCategory(r.name)
-      })] : emptyMonth(entries, month, actions),
-      list.some(e => e.kind === 'expense') && largest(list, actions));
+      }), calendar(list, month, actions)] : emptyMonth(entries, month, actions),
+      spent && largest(list, actions), trendPanel(entries, month, actions, redraw, !spent)));
   }
   if (!switched) return;
   window.scrollTo(0, 0);
@@ -39,7 +39,7 @@ export function renderOverview(root, state, actions) {
 /* 账本 */
 function bookSwitch(book, actions) {
   return h('button', { type: 'button', class: 'book-switch', title: book.name, 'aria-haspopup': 'dialog', 'aria-label': `当前账本：${book.name}，切换账本`, data: { focus: 'book' }, onclick: actions.chooseBook },
-    h('span', { class: 'book-text' }, h('small', {}, '当前账本'), h('strong', {}, book.name)),
+    h('span', { class: 'book-text' }, h('strong', {}, book.name)),
     book.kind === 'company' && h('span', { class: 'tag' }, '公司'), icon('down'));
 }
 
@@ -49,7 +49,7 @@ const bookName = value => ({
 });
 // ctx: current() / books() / load() / keep(books) / create(name) / rename(book, name) / enter(book, alive)
 export function openBooks(ctx) {
-  let books = ctx.books(), loading = false, composing = false, entering = null, note = '', done = '', job = 0;
+  let books = ctx.books(), loading = false, unread = false, composing = false, entering = null, note = '', done = '', job = 0;
   const root = h('div', { class: 'books' });
   const alive = () => root.isConnected && $('#sheet').open;
   const heading = text => h('h2', { id: 'sheet-title' }, text);
@@ -57,31 +57,31 @@ export function openBooks(ctx) {
   function draw() {
     const busy = entering !== null, current = ctx.current().id;
     if (busy) root.dataset.busy = ''; else delete root.dataset.busy;
-    replace(root, heading('选择账本'),
+    replace(root, h('h2', { id: 'sheet-title', class: 'sr' }, '选择账本'),
       note && h('p', { class: 'notice error', role: 'alert' }, note),
       done && h('p', { class: 'muted book-done', role: 'status' }, done),
       h('ul', { class: 'book-list' }, books.map(b => h('li', {}, h('button', {
         type: 'button', class: 'book-item', title: b.name, 'aria-current': b.id === current ? 'true' : null, 'aria-disabled': busy ? 'true' : null,
         data: { focus: `pick:${b.id}` }, onclick: () => pick(b)
-      }, h('span', {}, b.name), h('span', { class: 'tag' }, b.kind === 'company' ? '公司' : '个人'),
+      }, icon(b.kind === 'company' ? 'company' : 'overview'),
+        h('span', { class: 'book-label' }, h('span', {}, b.name), h('small', {}, b.kind === 'company' ? '公司' : '个人')),
         entering === b.id ? h('small', { role: 'status' }, '正在打开') : b.id === current && icon('check')),
-      h('button', { type: 'button', class: 'text-btn', disabled: busy, 'aria-label': `重命名账本“${b.name}”`, data: { focus: `rename:${b.id}` }, onclick: () => rename(b) }, '重命名')))),
+      h('button', { type: 'button', class: 'icon-btn', disabled: busy, title: '重命名', 'aria-label': `重命名账本“${b.name}”`, data: { focus: `rename:${b.id}` }, onclick: () => rename(b) }, icon('edit'))))),
+      unread && !loading && h('button', { type: 'button', class: 'text-btn', disabled: busy, data: { focus: 'retry' }, onclick: () => fetchBooks() }, '重试'),
       loading && h('p', { class: 'muted', role: 'status' }, '正在读取账本列表'),
-      h('div', { class: 'form-actions' },
-        h('button', { type: 'button', class: 'btn', disabled: busy, data: { focus: 'close' }, onclick: closeSheet }, '关闭'),
-        h('button', { type: 'button', class: 'btn primary', disabled: busy, data: { focus: 'create' }, onclick: compose }, '新建公司账本')));
+      h('button', { type: 'button', class: 'book-item book-new', disabled: busy, data: { focus: 'create' }, onclick: compose }, icon('plus'), h('span', { class: 'book-label' }, '新建公司账本')));
   }
 
   async function fetchBooks(message = '') {
     const mine = ++job;
-    loading = true; note = message; draw();
+    loading = true; unread = false; note = message; draw();
     try {
       const next = await ctx.load();
       if (mine !== job || !alive()) return;
       books = next; ctx.keep(books);
     } catch (err) {
       if (mine !== job || !alive()) return;
-      note = `${message}账本列表没有读出来，请关闭后重试。${err.message}`;
+      unread = true; note = `${message}账本列表没有读出来。${err.message}`;
     }
     loading = false;
     if (!composing) draw();
@@ -144,7 +144,7 @@ export function openBooks(ctx) {
             if (!alive()) return;
             composing = false;
             const checked = fetchBooks('没有收到重命名结果，请核对列表里的名称。');
-            $('[data-focus="close"]', root).focus();
+            $('[data-focus="create"]', root).focus();
             return checked;
           }
           job++; loading = false;
@@ -172,7 +172,8 @@ export function openBooks(ctx) {
     back(`rename:${book.id}`);
   }
 
-  showSheet(root);
+  // 电脑贴着侧栏按钮，手机贴着总览按钮，窗口变宽变窄后重新对齐。
+  showSheet(root, () => [...document.querySelectorAll('.book-switch')].find(b => b.offsetParent));
   fetchBooks();
   $(`[data-focus="pick:${ctx.current().id}"]`, root)?.focus();
 }
@@ -197,20 +198,21 @@ function emptyMonth(entries, month, actions) {
       h('button', { type: 'button', class: 'btn', onclick: () => actions.setMonth(target) }, `查看${m.monthLabel(target)}`)));
 }
 
-function monthCover(entries, list, month, trendView) {
+function monthCover(entries, list, month) {
   const s = m.summarize(list);
   const compare = m.comparison(entries, month);
   const note = !compare ? `共 ${s.count} 笔`
     : compare.diff === 0 ? `与${compare.label}持平`
     : `比${compare.label}${compare.diff > 0 ? '多' : '少'} ${m.money(Math.abs(compare.diff))}`;
-  return cover({ name: `${m.monthLabel(month)}汇总`, label: '月净支出', note, sum: s, extra: trendView });
+  return cover({ name: `${m.monthLabel(month)}汇总`, label: month === m.thisMonth() ? '本月净支出' : `${Number(month.slice(5))}月净支出`, note, sum: s });
 }
 
 function calendar(list, month, actions) {
   const { count, offset } = m.monthDays(month);
   const days = m.groupBy(list, m.dayOf);
   const sums = new Map([...days].map(([day, items]) => [day, m.summarize(items)]));
-  const peak = Math.max(1, ...[...sums.values()].map(s => s.net));
+  // 按当月各天的名次分深浅，一笔房租不会让其他日子全部变成同一色。
+  const nets = [...sums.values()].map(s => s.net).filter(v => v > 0);
   const cells = [...'一二三四五六日'].map(w => h('div', { class: 'week', 'aria-hidden': 'true' }, w));
   for (let i = 0; i < offset; i++) cells.push(h('div', { 'aria-hidden': 'true' }));
   for (let d = 1; d <= count; d++) {
@@ -218,7 +220,7 @@ function calendar(list, month, actions) {
     const s = sums.get(day);
     const now = day === m.today() ? ' today' : '';
     if (!s) { cells.push(h('div', { class: `day${now}` }, h('span', {}, d))); continue; }
-    const level = s.net > 0 ? Math.max(1, Math.ceil(4 * s.net / peak)) : 0;
+    const level = s.net > 0 ? Math.ceil(4 * nets.filter(v => v <= s.net).length / nets.length) : 0;
     const shown = s.net > 0 ? m.shortMoney(s.net) : s.balance > 0 ? `+${m.shortMoney(s.balance)}` : '0';
     const full = `${m.dayLabel(day)}，净支出 ${m.money(s.net)}${s.income ? `，收入 ${m.money(s.income)}` : ''}，${s.count} 笔`;
     cells.push(h('button', { type: 'button', class: `day l${level}${now}${shown.length >= 5 ? ' compact' : ''}`, title: full, 'aria-label': full, data: { focus: day }, onclick: () => actions.openDay(day) },
@@ -227,10 +229,61 @@ function calendar(list, month, actions) {
   return h('section', { class: 'panel calendar-panel' },
     h('div', { class: 'panel-head' }, h('h2', {}, '每日支出')),
     h('div', { class: 'calendar' }, cells),
-    h('p', { class: 'panel-note' }, '金额按元取整，点日期查看收支明细。'));
+    h('p', { class: 'panel-note' }, '颜色越醒目，当天花得越多。点日期查看明细。'));
 }
 
-function trendPanel(entries, month, actions, redraw) {
+// 每天累计花到多少，和上月同一天对照。
+function dailyPanel(entries, list, month) {
+  const before = m.shiftMonth(month, -1);
+  const running = (items, days) => {
+    const sums = Array(days).fill(0);
+    for (const e of items) sums[Number(e.time.slice(8, 10)) - 1] += m.summarize([e]).net;
+    for (let i = 1; i < days; i++) sums[i] += sums[i - 1];
+    return sums;
+  };
+  const count = m.monthDays(month).count, now = month === m.thisMonth();
+  // 本月只画到今天；记了日期更晚的流水时，画到那一天。
+  const last = now ? list.reduce((max, e) => Math.max(max, Number(e.time.slice(8, 10))), Number(m.today().slice(8))) : count;
+  const rest = now ? Math.min(last, Number(m.today().slice(8))) : last;
+  const mine = running(list, count).slice(0, last);
+  const past = entries.filter(e => m.monthOf(e) === before);
+  const base = past.length ? running(past, m.monthDays(before).count) : [];
+  const axis = m.scale([...mine, ...base]);
+  const span = Math.max(count, base.length);
+  const x = day => 100 * (day - 1) / (span - 1), y = v => 100 * (v - axis.min) / (axis.max - axis.min);
+  const name = key => `${Number(key.slice(5))}月`;
+  const own = h('strong', { class: 'num' }), other = h('strong', { class: 'num' }), when = h('span', { class: 'muted' });
+  const plot = h('div', { class: 'daily-plot' });
+  const read = day => {
+    when.textContent = `到${day}日`;
+    own.textContent = m.money(mine[day - 1]);
+    if (base.length) other.textContent = m.money(base[Math.min(day, base.length) - 1]);
+    if (!axis) return;
+    plot.style.setProperty('--x', `${x(day)}%`);
+    plot.style.setProperty('--y', `${y(mine[day - 1])}%`);
+  };
+  read(rest);
+  const head = [h('div', { class: 'panel-head' }, h('h2', {}, '累计支出')),
+    h('p', { class: 'trend-read daily-read' }, when, h('span', { class: 'own' }, `${name(month)} `, own), base.length > 0 && h('span', { class: 'other' }, `${name(before)} `, other))];
+  if (!axis) return h('section', { class: 'panel daily-panel' }, head, h('p', { class: 'muted' }, '净支出为零，没有可画的走势。'));
+  const line = sums => sums.map((v, i) => `${i ? 'L' : 'M'}${x(i + 1).toFixed(2)} ${(100 - y(v)).toFixed(2)}`).join('');
+  const zero = (100 - y(0)).toFixed(2);
+  plot.append(svg('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    svg('path', { class: 'area', d: `${line(mine)}L${x(last).toFixed(2)} ${zero}L0 ${zero}Z` }),
+    base.length > 0 && svg('path', { class: 'base', d: line(base) }),
+    svg('path', { class: 'mine', d: line(mine) })), h('i', { class: 'daily-dot', 'aria-hidden': 'true' }));
+  const follow = e => {
+    const box = plot.getBoundingClientRect();
+    read(Math.min(last, Math.max(1, Math.round((e.clientX - box.left) / box.width * (span - 1)) + 1)));
+  };
+  return h('section', { class: 'panel daily-panel' }, head,
+    h('div', { class: 'trend daily', onpointermove: follow, onpointerdown: follow, onpointerleave: () => read(rest) },
+      axis.ticks.map(t => h('div', { class: `tick${t === 0 ? ' zero' : ''}`, 'aria-hidden': 'true', vars: { '--y': `${y(t)}%` } }, h('span', {}, m.shortMoney(t)))),
+      plot,
+      [1, 8, 15, 22, 29].filter(d => d <= span).map(d => h('span', { class: 'daily-day', 'aria-hidden': 'true', vars: { '--x': `${x(d)}%` } }, `${d}日`))));
+}
+
+function trendPanel(entries, month, actions, redraw, full) {
   // 选中月份在最近区间内时窗口不动，点柱子不会让图表跳位。
   const latest = m.thisMonth();
   const end = month <= latest && month > m.shiftMonth(latest, -trend.span) ? latest : month;
@@ -247,16 +300,17 @@ function trendPanel(entries, month, actions, redraw) {
   const name = h('span', { class: 'muted' }), amount = h('strong', { class: 'num' });
   const read = row => { name.textContent = `${m.monthLabel(row.month)}${label}`; amount.textContent = m.money(row[trend.measure]); };
   // 平时显示月均（有流水的完整月份），指到某月时显示该月。
-  const full = rows.filter(r => r.count && r.month < latest);
+  const past = rows.filter(r => r.count && r.month < latest);
   const rest = () => {
-    if (!full.length) return read(rows.find(r => r.month === month) || rows[rows.length - 1]);
+    if (!past.length) return read(rows.find(r => r.month === month) || rows[rows.length - 1]);
     name.textContent = `月均${label}（不含本月）`;
-    amount.textContent = m.money(Math.round(full.reduce((sum, r) => sum + r[trend.measure], 0) / full.length));
+    amount.textContent = m.money(Math.round(past.reduce((sum, r) => sum + r[trend.measure], 0) / past.length));
   };
   rest();
   const y = v => 100 * (v - axis.min) / (axis.max - axis.min);
 
-  return h('section', { class: 'trend-panel', 'aria-label': '逐月变化' },
+  return h('section', { class: `panel trend-panel${full ? ' full' : ''}` },
+    h('div', { class: 'panel-head' }, h('h2', {}, '每月变化'), yearEntry(month)),
     h('div', { class: 'trend-tools' },
       radios('measure', Object.entries(MEASURES), trend.measure, v => { trend.measure = v; redraw(); }, '指标'),
       radios('span', [['6', '6 个月'], ['12', '12 个月']], trend.span, v => { trend.span = Number(v); redraw(); }, '区间')),
@@ -286,6 +340,7 @@ function largest(list, actions) {
   return h('section', { class: 'panel largest-panel' },
     h('div', { class: 'panel-head' }, h('h2', {}, '最大几笔支出')),
     h('ul', {}, top.map(e => h('li', {}, h('button', { type: 'button', class: 'entry', title: e.merchant, data: { focus: `top:${e.id}` }, onclick: () => actions.edit(e) },
+      categoryIcon(e.category),
       h('span', { class: 'e-merchant' }, e.merchant),
       h('span', { class: 'e-money num' }, m.money(e.cents)),
       h('span', { class: 'e-meta' }, `${m.dayLabel(m.dayOf(e))} · ${e.category}`))))));

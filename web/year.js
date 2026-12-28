@@ -1,6 +1,6 @@
 // 年账单，以及它与月度总览共用的几个展示块。
 // 年份不单独存状态，始终取当前月份所在的年，返回总览和进入明细时口径一致。
-import { h, icon, replace } from './dom.js';
+import { categoryIcon, h, icon, replace } from './dom.js';
 import { setFilter } from './ledger.js';
 import * as m from './model.js';
 
@@ -28,7 +28,7 @@ export function radios(name, options, current, change, label) {
       h('span', {}, text))));
 }
 
-export function cover({ name, label, note, sum, extra, className = '' }) {
+export function cover({ name, label, note, sum, className = '' }) {
   const text = m.money(sum.net);
   const part = (title, value) => h('div', {}, h('dt', {}, title), h('dd', { class: 'num' }, m.money(value)));
   return h('section', { class: `cover${className}`, 'aria-label': name },
@@ -38,11 +38,10 @@ export function cover({ name, label, note, sum, extra, className = '' }) {
       h('p', { class: 'cover-compare' }, note)),
     h('dl', { class: 'cover-parts' },
       part('支出', sum.expense), part('退款', sum.refund), part('收入', sum.income), part('结余', sum.balance),
-      sum.sales_return > 0 && part('收入中已减销售退款', sum.sales_return)),
-    extra);
+      sum.sales_return > 0 && part('收入中已减销售退款', sum.sales_return)));
 }
 
-const share = ratio => ratio < 0.01 ? '<1%' : `${Math.round(ratio * 100)}%`;
+const share = ratio => ratio < 0.001 ? '<0.1%' : ratio < 0.1 ? `${(ratio * 100).toFixed(1)}%` : `${Math.round(ratio * 100)}%`;
 // rows: [{ name, net }]，净额不大于零的行只列金额，不参与占比。
 export function categoryPanel({ title, rows, blank, negative = '退款', className = '', focus = 'cat', expanded, toggle, open }) {
   const total = rows.reduce((sum, r) => sum + Math.max(0, r.net), 0);
@@ -52,6 +51,7 @@ export function categoryPanel({ title, rows, blank, negative = '退款', classNa
     h('div', { class: 'panel-head' }, h('h2', {}, title)),
     rows.length ? h('ul', { class: 'cat-list' }, visible.map(r => h('li', {},
       h('button', { type: 'button', class: 'cat', title: r.name, data: { focus: `${focus}:${r.name}` }, onclick: () => open(r) },
+        categoryIcon(r.name),
         h('span', { class: 'cat-name' }, r.name),
         h('span', { class: 'cat-money num' }, m.money(r.net)),
         h('span', { class: 'cat-share num' }, r.net > 0 ? share(r.net / total) : r.net < 0 ? negative : '0%'),
@@ -62,20 +62,8 @@ export function categoryPanel({ title, rows, blank, negative = '退款', classNa
 }
 
 /* 总览里的入口 */
-export function yearEntry(entries, month) {
-  const year = yearOf(month);
-  const list = entries.filter(e => yearOf(e.time) === year);
-  const sum = m.summarize(list), rows = monthsOf(list, year);
-  const peak = Math.max(1, ...rows.map(r => r.net));
-  return h('a', { class: 'year-entry', href: HASH, data: { focus: 'year-open' } },
-    h('span', { class: 'year-entry-text' },
-      h('strong', {}, `${year}年账单`),
-      h('span', {}, list.length
-        ? [h('span', {}, '净支出 ', h('b', { class: 'num' }, m.money(sum.net))), h('span', {}, '结余 ', h('b', { class: 'num' }, m.money(sum.balance)))]
-        : '这一年还没有流水')),
-    list.length > 0 && h('span', { class: 'year-spark', 'aria-hidden': 'true' },
-      rows.map(r => h('i', { class: r.month === month ? 'on' : null, vars: { '--h': `${Math.max(0, 100 * r.net / peak)}%` } }))),
-    icon('right'));
+export function yearEntry(month) {
+  return h('a', { class: 'year-entry', href: HASH, data: { focus: 'year-open' } }, `${yearOf(month)}年账单`, icon('right'));
 }
 
 /* 年账单 */

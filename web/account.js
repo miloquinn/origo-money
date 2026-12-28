@@ -1,9 +1,9 @@
 import * as api from './api.js';
-import { $, h, replace, setBusy, toast } from './dom.js';
+import { $, avatar, h, icon, replace, setBusy, tile, toast } from './dom.js';
 import { deviceName, newPassword, nickname, openSheet, otp, password, showRecovery, showSecret, username } from './forms.js';
 import * as m from './model.js';
 
-const root = $('#account'), leave = $('#account-leave');
+const root = $('#account'), side = $('#account-devices'), leave = $('#account-leave');
 let agents = null;
 let ctx, data = null, failed = '', job = 0;
 
@@ -11,14 +11,16 @@ let ctx, data = null, failed = '', job = 0;
 export function setupAccount(context) { ctx = context; $('#export').addEventListener('click', exportEntries); }
 export function resetAccount() {
   job++; agents = null; data = null; failed = '';
-  root.replaceChildren(); leave.replaceChildren(); $('#export-error').textContent = '';
+  root.replaceChildren(); side.replaceChildren(); leave.replaceChildren(); $('#export-error').textContent = '';
   setBusy($('#export'), false);
 }
 
-export const row = (title, text, ...controls) => h('div', { class: 'setting' },
+// mark 是行首的图标或头像。
+export const row = (mark, title, text, ...controls) => h('div', { class: 'setting' }, mark,
   h('div', {}, h('h3', {}, title), text && h('p', { class: 'muted' }, text)), controls);
 export const button = (text, onclick, focus, extra) => h('button', { type: 'button', class: 'btn', data: { focus }, onclick, ...extra }, text);
-export const group = (title, ...children) => h('section', { class: 'group' }, h('h2', {}, title), children);
+export const group = (title, ...children) => h('section', { class: 'group' }, h('h2', {}, title), h('div', { class: 'card' }, children));
+const editButton = (label, onclick, focus) => h('button', { type: 'button', class: 'icon-btn', title: label, 'aria-label': label, data: { focus }, onclick }, icon('edit'));
 // 列表里的直接操作：完成后刷新，失败用提示说明。
 export async function act(target, label, work, message, after) {
   setBusy(target, true, label);
@@ -45,25 +47,24 @@ export async function loadAccount() {
 
 function draw() {
   const user = ctx.user();
-  if (user.needs_setup) { leave.replaceChildren(); return replace(root, setupCard()); }
+  if (user.needs_setup) { side.replaceChildren(); leave.replaceChildren(); return replace(root, setupCard()); }
   const name = user.username, role = user.role === 'owner' ? '管理员' : '成员';
   replace(root,
-    user.origo ? group('账号',
-      row('元知邮箱', name),
-      row('账本昵称', `${user.display_name} · ${role}`, button('修改昵称', rename, 'rename')),
-      row('密码', '密码和二步验证在元知账号中心管理。'),
-      user.role === 'owner' && row('成员管理', '查看成员，启用或停用账号。', h('a', { class: 'btn', href: '#admin', data: { focus: 'admin' } }, '管理成员')))
-    : group('账号',
-      row(user.display_name, `${name} · ${role}`, button('修改昵称', rename, 'rename')),
-      row('密码', '修改后，其他设备需要重新登录。', button('修改密码', changePassword, 'password')),
-      row('恢复码', '忘记密码时用来重设。重新生成后，旧恢复码失效。', button('重新生成', renewRecovery, 'recovery')),
-      user.role === 'owner' && row('成员管理', '邀请成员，启用或停用账号。', h('a', { class: 'btn', href: '#admin', data: { focus: 'admin' } }, '管理成员'))),
-    data ? [integrations(),devices(), shortcut(), events()]
+    group('账号',
+      h('div', { class: 'setting profile' }, avatar(user.display_name || name),
+        h('div', {}, h('h3', {}, user.display_name || name), h('p', { class: 'muted' }, `${name} · ${role}`)), editButton('修改昵称', rename, 'rename')),
+      user.origo ? row(tile('lock', 'blue'), '密码', '密码和二步验证在元知账号中心管理。') : [
+        row(tile('lock', 'blue'), '密码', '修改后，其他设备需要重新登录。', button('修改', changePassword, 'password', { 'aria-label': '修改密码' })),
+        row(tile('key', 'ochre'), '恢复码', '忘记密码时用来重设。', button('重新生成', renewRecovery, 'recovery', { 'aria-label': '重新生成恢复码' }))],
+      user.role === 'owner' && row(tile('people', 'sage'), '成员管理', user.origo ? '查看成员，启用或停用账号。' : '邀请成员，启用或停用账号。',
+        h('a', { class: 'btn', href: '#admin', data: { focus: 'admin' }, 'aria-label': '管理成员' }, '管理'))),
+    data ? [shortcut(), integrations()]
       : failed ? h('div', { class: 'notice error group', role: 'alert' }, h('p', {}, `设备和安全信息没有读出来。${failed}`), h('button', { type: 'button', class: 'text-btn', onclick: loadAccount }, '重试'))
         : h('p', { class: 'muted group', role: 'status' }, '正在读取设备和安全信息'));
-  replace(leave, user.role === 'member' && row(user.origo ? '注销记元' : '注销账号',
+  replace(side, data && [devices(), events()]);
+  replace(leave, user.role === 'member' && row(tile('trash', 'clay'), user.origo ? '注销记元' : '注销账号',
     user.origo ? '只清除记元里的账本和流水，无法恢复。元知账号不受影响。' : '永久删除账号和全部流水，无法恢复。',
-    button(user.origo ? '注销记元' : '注销账号', removeAccount, 'delete', { class: 'btn danger-line' })));
+    button('注销', removeAccount, 'delete', { class: 'btn danger-line' })));
 }
 
 function setupCard() {
@@ -127,11 +128,11 @@ function devices() {
   const others = data.sessions.filter(s => !s.current);
   const list = [...data.sessions].sort((a, b) => b.current - a.current || b.created_at - a.created_at);
   return group('登录设备',
-    list.map(s => row(s.device || '未命名设备', `${m.stamp(s.created_at)} 登录，${m.stamp(s.expires_at)} 到期`,
-      h('div', { class: 'setting-actions' }, s.current && h('span', { class: 'tag' }, '当前设备'),
-        button('重命名', () => renameDevice(s), `device:${s.id}`, { 'aria-label': `重命名 ${s.device || '未命名设备'}` }),
+    list.map(s => { const name = s.device || '未命名设备'; return row(tile(/iphone|ipad|android|手机|平板|快捷/i.test(name) ? 'phone' : 'laptop', s.current ? 'sage' : 'plain'),
+      name, `${s.current ? '当前设备，' : ''}${m.stamp(s.created_at)} 登录，${m.stamp(s.expires_at)} 到期`,
+      h('div', { class: 'setting-actions' }, editButton(`重命名 ${name}`, () => renameDevice(s), `device:${s.id}`),
         !s.current && button('退出', e => act(e.currentTarget, '正在退出', () => api.endSession(s.id), '该设备已退出', loadAccount), `session:${s.id}`,
-          { 'aria-label': `退出 ${s.device || '未命名设备'}，${m.stamp(s.created_at)} 登录` })))),
+          { 'aria-label': `退出 ${name}，${m.stamp(s.created_at)} 登录` }))); }),
     others.length > 0 && h('div', { class: 'group-end' }, button('退出其他全部设备', endOthers, 'others')));
 }
 function renameDevice({ id, device }) {
@@ -155,12 +156,12 @@ function endOthers() {
 
 function shortcut() {
   const on = data.shortcut_enabled, book = `“${ctx.personal()}”`;
-  return group('快捷指令', row('专用码', on ? `已启用。专用码只能记入${book}，不能查看账本。` : `未启用。生成后可以从 iPhone 快捷指令记账，只记入${book}。`,
+  return group('快捷指令', row(tile('bolt', 'ochre'), '专用码', on ? `已启用。专用码只能记入${book}，不能查看账本。` : `未启用。生成后可以从 iPhone 快捷指令记账，只记入${book}。`,
     h('div', { class: 'setting-actions' }, on && button('停用', () => confirmed(ctx.user(), {
       title: '停用快捷指令', text: '现有专用码会立即失效。', action: '停用', busy: '正在停用', danger: true,
       async onsubmit(v) { await api.endShortcut(v.password); toast('快捷指令已停用'); return loadAccount; }
     }), 'shortcut-off'),
-    button(on ? '重置专用码' : '生成专用码', () => confirmed(ctx.user(), {
+    button(on ? '重置' : '生成', () => confirmed(ctx.user(), {
       title: on ? '重置专用码' : '生成专用码', text: on ? '旧专用码会立即失效，快捷指令要换成新的。' : '验证密码后生成。', action: on ? '重置' : '生成', busy: '正在生成',
       async onsubmit(v) {
         const { code } = await api.newShortcut(v.password);
@@ -169,12 +170,12 @@ function shortcut() {
           await loadAccount();
         };
       }
-    }), 'shortcut-on'))));
+    }), 'shortcut-on', { 'aria-label': on ? '重置专用码' : '生成专用码' }))));
 }
 
 function events() {
   return group('安全记录', data.events.length
-    ? h('ul', { class: 'events' }, data.events.map(e => h('li', {}, h('span', {}, e.action), h('span', { class: 'muted' }, [e.device, m.stamp(e.created_at)].filter(Boolean).join(' · ')))))
+    ? h('ul', { class: 'events' }, data.events.map(e => h('li', {}, h('span', {}, e.action), h('small', { class: 'muted' }, [e.device, m.stamp(e.created_at)].filter(Boolean).join(' · ')))))
     : h('p', { class: 'muted' }, '还没有记录。'));
 }
 
@@ -228,9 +229,9 @@ function integrations() {
       }
     });
   }
-  return group('智能体 · MCP',
-    row(book.name,'Streamable HTTP · '+endpoint,button('复制地址',async()=>{try {await navigator.clipboard.writeText(endpoint);toast('地址已复制');}catch{toast('请手动复制地址');}},'endpoint')),
-    row('访问授权',grants?(grants.length?'仅列出当前账本的有效授权。':'当前账本还没有有效授权。'):'授权列表未能加载，请刷新。',button('新建授权',grant,'grant')),
-    ...(grants||[]).map(a=>row(a.name,a.month+' · '+rights[a.can_edit?2:a.can_categorize?1:0]+' · '+new Date(a.expires_at*1000).toLocaleString('zh-CN')+' 到期',
-      button('撤销', e=>act(e.currentTarget,'正在撤销',()=>api.revokeAgent(a.id),'授权已撤销',loadAccount),'agent'+a.id))));
+  return group('智能体',
+    row(tile('link', 'teal'), 'MCP 地址', endpoint, button('复制',async()=>{try {await navigator.clipboard.writeText(endpoint);toast('地址已复制');}catch{toast('请手动复制地址');}},'endpoint',{'aria-label':'复制 MCP 地址'})),
+    row(tile('key', 'ochre'), '访问授权',grants?(grants.length?`“${book.name}”的有效授权如下。`:`“${book.name}”还没有授权。`):'授权列表未能加载，请刷新。',button('新建',grant,'grant',{'aria-label':'新建授权'})),
+    ...(grants||[]).map(a=>row(tile('spark', 'plum'), a.name,a.month+' · '+rights[a.can_edit?2:a.can_categorize?1:0]+' · '+new Date(a.expires_at*1000).toLocaleString('zh-CN')+' 到期',
+      button('撤销', e=>act(e.currentTarget,'正在撤销',()=>api.revokeAgent(a.id),'授权已撤销',loadAccount),'agent'+a.id,{'aria-label':'撤销 '+a.name}))));
 }

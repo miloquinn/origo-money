@@ -60,7 +60,12 @@ function drawUser() {
 function setUser(user) { state.user = user; drawUser(); }
 function drawBook() {
   document.querySelectorAll('[data-sales]').forEach(el => { el.hidden = !state.book.id; });
- document.querySelectorAll('[data-book]').forEach(n => { n.textContent = state.book.name; }); }
+  document.querySelectorAll('[data-book]').forEach(n => { n.textContent = state.book.name; });
+  const book = $('#rail-book');
+  book.title = state.book.name;
+  book.setAttribute('aria-label', `当前账本：${state.book.name}，切换账本`);
+  $('#rail-company').hidden = state.book.kind !== 'company';
+}
 const personalName = () => state.books.find(b => b.id === 0)?.name || PERSONAL.name;
 const lastMonth = () => state.entries.reduce((max, e) => m.monthOf(e) > max ? m.monthOf(e) : max, m.thisMonth());
 
@@ -149,20 +154,23 @@ function accept(user, entries, books) {
 const bookLock = () => isEditing() ? '请先保存或关闭正在填写的流水，再换账本。'
   : isImporting() ? '导入还没有完成，请先导入或取消，再换账本。' : '';
 function chooseBook() {
-  if (stage !== 'app' || view !== 'overview') return;
+  if (stage !== 'app') return;
   const lock = bookLock();
   if (lock) return toast(lock);
   openBooks({
     current: () => state.book, books: () => state.books, load: api.books, create: api.createBook, rename: api.renameBook, enter: enterBook,
-    keep(books) { if (keepBooks(books)) render(); }
+    keep(books) {
+      const personal = personalName(), renamed = keepBooks(books);
+      if (renamed) render();
+      if (view === 'settings' && (renamed || personal !== personalName())) loadAccount();
+    }
   });
 }
 // 先取到目标账本的流水，再一起换上账本和内容。失败时原账本原样保留。
 async function enterBook(book, alive) {
   const entries = await api.load(book.id);
   if (!alive() || stage !== 'app') return;
-  // 弹窗开着时仍可能用浏览器后退离开总览。
-  const lock = view !== 'overview' ? '请回到总览再换账本。' : bookLock();
+  const lock = bookLock();
   if (lock) throw new Error(lock);
   // 旧账本还没回来的刷新全部作废，等它的调用者直接得到已完成。
   request++; pending = null; newest = Promise.resolve(true); lastTry = Date.now();
@@ -174,8 +182,11 @@ async function enterBook(book, alive) {
   keepIcons([]); loadIcons();
   accept(state.user, entries);
   render();
+  $('#export-error').textContent = '';
+  if (view === 'settings') loadAccount(); // 授权列表和说明跟着账本走
   closeSheet();
-  $('#view-overview [data-focus="book"]')?.focus({ preventScroll: true });
+  // 电脑在侧栏切换，手机在总览切换，焦点还给看得见的那个。
+  [...document.querySelectorAll('.book-switch')].find(b => b.offsetParent)?.focus({ preventScroll: true });
   toast(`已切换到${state.book.name}`);
 }
 
@@ -277,6 +288,7 @@ $('#month-prev').addEventListener('click', () => actions.setMonth(m.shiftMonth(s
 $('#month-next').addEventListener('click', () => actions.setMonth(m.shiftMonth(state.month, 1)));
 
 /* 全局动作 */
+$('#rail-book').addEventListener('click', chooseBook);
 document.querySelectorAll('[data-action="new"]').forEach(b => b.addEventListener('click', actions.create));
 async function manualRefresh() { if (await refresh()) toast('已是最新'); }
 document.querySelectorAll('[data-action="refresh"], #refresh, #stale-retry').forEach(b => b.addEventListener('click', manualRefresh));

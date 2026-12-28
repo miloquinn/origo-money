@@ -2,7 +2,7 @@ import * as api from './api.js';
 import { $, h, replace } from './dom.js';
 import { buildForm, code, email, newPassword, nickname, otp, password, username } from './forms.js';
 
-const root = $('#login');
+const root = $('#gate');
 // 自建站点的本地账号。
 const LOCAL = {
   login: {

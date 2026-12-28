@@ -10,7 +10,7 @@
     var dark = choice === 'dark' || (choice === 'system' && media.matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = dark ? '#262624' : '#faf9f5';
+    if (meta) meta.content = dark ? '#141210' : '#ffffff';
   }
   window.moneyTheme = {
     get: function () { return choice; },

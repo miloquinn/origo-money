@@ -18,6 +18,17 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
+// 设置类列表用的彩色图标和首字头像，配色沿用分类图标。
+export const tile = (name, tone = 'plain') => h('span', { class: 'cat-icon tile', data: { tone } }, icon(name));
+export const avatar = (name, tone = 'clay') => h('span', { class: 'cat-icon tile avatar', data: { tone }, 'aria-hidden': 'true' }, [...(name || '记')][0].toUpperCase());
+
+export function svg(tag, props = {}, ...children) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [key, value] of Object.entries(props)) if (value != null && value !== false) node.setAttribute(key, value);
+  node.append(...children.filter(Boolean));
+  return node;
+}
+
 export function icon(name) {
   const svg = document.createElementNS(SVG, 'svg');
   svg.setAttribute('class', 'icon');

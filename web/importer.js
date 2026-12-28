@@ -1,5 +1,5 @@
 import * as api from './api.js';
-import { $, h, icon, replace, setBusy } from './dom.js';
+import { $, categoryIcon, h, icon, replace, setBusy } from './dom.js';
 import * as m from './model.js';
 
 let ctx, file = null, job = 0, committing = false;
@@ -83,7 +83,7 @@ function showPreview({ added, skipped, warnings: notes, rows, similar=[], revisi
     summary, warnings(notes), list, error,
     h('div', { class: 'import-actions' }, (added > 0 || similar.length > 0) && confirm, cancel),
     rows?.length > 0 && h('div', { class: 'preview-rows' }, h('h3', { class: 'panel-note' }, added > rows.length ? `待新增的前 ${rows.length} 笔` : '待新增的流水'),
-      h('ul', {}, rows.map(e => h('li', {}, h('span', { class: 'who' }, e.merchant), h('span', { class: 'num' }, m.signedMoney(e)),
+      h('ul', {}, rows.map(e => h('li', {}, categoryIcon(e.category), h('span', { class: 'who' }, e.merchant), h('span', { class: 'num' }, m.signedMoney(e)),
         h('span', { class: 'meta' }, [e.time.replace('T', ' ').slice(0, 16), m.KINDS[e.kind], e.category, e.note].filter(Boolean).join(' · '))))))
   );
 }
