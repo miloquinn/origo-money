@@ -1,12 +1,13 @@
 # 记元工程导航
 
-服务端和同源网页由一个仓库维护。客户端独立构建和发布。各仓库单独检出，无需递归拉取。
+服务端、网页和两个手机客户端在同一个仓库里维护，各自独立构建和发布。
 
-| 仓库 | 开发目录 | 用途 |
+| 目录 | 用途 | 说明 |
 | --- | --- | --- |
-| [origo-money](https://github.com/miloquinn/origo-money) | 根目录 | Python API、网页、Docker、跨端协议与资源生成 |
-| [origo-money-ios](https://github.com/miloquinn/origo-money-ios) | ios-native/ | SwiftUI、识图、钥匙串与快捷指令 |
-| [origo-money-android](https://github.com/miloquinn/origo-money-android) | android-native/ | Compose、识图与系统密钥库 |
+| 根目录、web/ | Python API、网页、Docker、跨端协议 | [自建指南](SelfHost.md) |
+| ios-native/ | SwiftUI、识图、钥匙串与快捷指令 | [iPhone 版](ios-native/README.md) · [维护记录](ios-native/Log.md) |
+| android-native/ | Compose、识图与系统密钥库 | [Android 版](android-native/README.md) · [维护记录](android-native/Log.md) |
+| design/ | 分类、渠道和应用图标的生成脚本 | 见下文「跨端资源」 |
 
 ## 服务端
 
@@ -20,4 +21,4 @@
 
 ## 跨端资源
 
-三仓按表中目录检出后才运行 `design/` 下的生成脚本。各仓已包含生成产物，正常构建无需重新生成。分类图标键存入数据库，发布后需保持兼容。`categories.py` 生成分类样式与关键词，`channels.py` 生成渠道标识，`icons.py` 生成应用图标。修改资源后分别检查三个仓库的差异。
+`design/` 下的脚本一次生成三端资源。仓库已包含生成产物，正常构建无需重新生成。分类图标键存入数据库，发布后需保持兼容。`categories.py` 生成分类样式与关键词，`channels.py` 生成渠道标识，`icons.py` 生成应用图标。修改资源后检查三端的差异。

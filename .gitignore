@@ -1,6 +1,4 @@
-# Separate checkouts, never submodules.
-/android-native/
-/ios-native/
+# Private operations checkout, never a submodule.
 /deploy/
 # Local state and historical prototypes
 /.local-archive/

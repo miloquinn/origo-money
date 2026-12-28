@@ -6,7 +6,7 @@
 
 ## Docker 快速启动
 
-准备带 Compose v2 的 Docker。尚未获取源码时先运行 `git clone https://github.com/miloquinn/origo-money.git`，再进入 `origo-money` 目录。在服务端仓库根目录执行以下命令。首次需要联网下载基础镜像及锁定的 Python 依赖。
+准备带 Compose v2 的 Docker。尚未获取源码时先运行 `git clone https://github.com/miloquinn/origo-money.git`，再进入 `origo-money` 目录。在仓库根目录执行以下命令。首次需要联网下载基础镜像及锁定的 Python 依赖。
 
 ```sh
 docker compose up -d --build --wait

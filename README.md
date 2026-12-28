@@ -2,9 +2,9 @@
 
 **手机记账，电脑对账。账本放在哪，你决定。**
 
-一个可以自己部署的中文记账应用。iPhone、Android 和浏览器都能直接连接你的服务器。这个仓库包含 FastAPI 服务端、网页和 Docker 配置，数据保存在 SQLite 里。
+一个可以自己部署的中文记账应用。iPhone、Android 和浏览器都能直接连接你的服务器。服务端、网页和两个手机客户端的源码都在这个仓库里，数据保存在 SQLite 里。
 
-[官网](https://money.origo.xin/) · [开始自建](SelfHost.md) · [第一次记账](docs/guide.md) · [换服务器和模型](docs/connect.md) · [iOS 客户端](https://github.com/miloquinn/origo-money-ios) · [Android 客户端](https://github.com/miloquinn/origo-money-android)
+[官网](https://money.origo.xin/) · [开始自建](SelfHost.md) · [第一次记账](docs/guide.md) · [换服务器和模型](docs/connect.md) · [iPhone 版](ios-native/README.md) · [Android 版](android-native/README.md)
 
 ![记元三端实拍，网页查看月度账单，iPhone 核对两笔草稿，Android 浏览深色明细。均为演示数据。](docs/images/cover.png)
 
@@ -31,6 +31,13 @@ docker compose up -d --build --wait
 3. 为站点配置独立域名和 HTTPS。手机先保存草稿并退出登录，再点「更换 → 自建」，填写站点根地址，如 `https://money.example.org`，使用该站的账号登录。
 
 **请保留数据卷。** 重建容器可以沿用原账本，`docker compose down -v` 会删除卷。升级前先[备份并演练恢复](SelfHost.md)。只想看看效果，可以[启动临时演示账本](docs/development.md)。
+
+## 装到手机上
+
+| | 安装 | 源码 |
+| --- | --- | --- |
+| iPhone，iOS 26 及以上 | [通过 TestFlight 参与测试](https://testflight.apple.com/join/MpqARqSV) | [ios-native](ios-native/README.md) |
+| Android 8 及以上 | 目前需从源码构建 | [android-native](android-native/README.md) |
 
 ## 选服务器，也选谁来处理对话
 
