@@ -23,17 +23,22 @@ struct PaymentWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if context.state.isConnectionTest {
-                        Text("灵动岛测试，未写入账本")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.soft)
-                    } else {
-                        ExpandedBody(
-                            state: context.state,
-                            url: targetURL,
-                            editURL: context.attributes.editEntryURL(for: context.state)
-                        )
+                    Group {
+                        if context.state.isConnectionTest {
+                            Text("灵动岛测试，未写入账本")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.soft)
+                        } else {
+                            ExpandedBody(
+                                state: context.state,
+                                url: targetURL,
+                                editURL: context.attributes.editEntryURL(for: context.state)
+                            )
+                        }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 8)
                 }
             } compactLeading: {
                 Coin()
@@ -203,14 +208,15 @@ private struct ExpandedStatus: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            Coin().frame(width: 22, height: 22)
+        HStack(spacing: 6) {
+            Coin().frame(width: 20, height: 20)
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(tint)
                 .fixedSize()
         }
-        .frame(height: 26)
+        .padding(.leading, 4)
+        .frame(height: 24)
         .accessibilityElement(children: .combine)
     }
 }
@@ -228,11 +234,14 @@ private struct ExpandedMeta: View {
     var body: some View {
         if !text.isEmpty {
             Text(text)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Color.soft)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .allowsTightening(true)
                 .truncationMode(.tail)
-                .frame(height: 26)
+                .padding(.trailing, 4)
+                .frame(height: 24)
                 .privacySensitive()
         }
     }
@@ -306,13 +315,13 @@ private struct ExpandedBody: View {
 
         case "duplicate":
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(Spent.full(state.cents, kind: state.kind))
                         .font(.system(size: 24, weight: .semibold, design: .serif)).monospacedDigit()
                         .minimumScaleFactor(0.55)
                         .foregroundStyle(.white)
                     Text(state.merchant.isEmpty ? (state.detail ?? "1 分钟内已记过") : "\(state.merchant) · \(state.clock ?? "已记")")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color.soft)
                 }
                 .lineLimit(1)
@@ -323,33 +332,33 @@ private struct ExpandedBody: View {
                     if let editTarget = editURL ?? url {
                         Link(destination: editTarget) {
                             Text("改原笔")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.white)
                                 .fixedSize()
                                 .padding(.horizontal, 11)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(.white.opacity(0.14), in: .capsule)
                         }
                     }
                     if state.canConfirm == true, let cid = state.captureID, !cid.isEmpty {
                         Button(intent: ConfirmPendingCaptureIntent(captureID: cid)) {
                             Text("仍记一笔")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .fixedSize()
                                 .padding(.horizontal, 12)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(Color.coin, in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
 
         case "pending", "refund", "review":
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     if state.cents > 0 {
                         Text(Spent.full(state.cents, kind: state.kind))
                             .font(.system(size: 24, weight: .semibold, design: .serif)).monospacedDigit()
@@ -360,7 +369,7 @@ private struct ExpandedBody: View {
                         ? state.merchant
                         : (state.detail ?? "点开核对明细")
                     Text(subtitle)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color.soft)
                 }
                 .lineLimit(1)
@@ -371,36 +380,36 @@ private struct ExpandedBody: View {
                     if let url {
                         Link(destination: url) {
                             Text("修改")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.white)
                                 .fixedSize()
                                 .padding(.horizontal, 12)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(.white.opacity(0.14), in: .capsule)
                         }
                     }
                     if state.canConfirm == true, let cid = state.captureID, !cid.isEmpty {
                         Button(intent: ConfirmPendingCaptureIntent(captureID: cid)) {
                             Text(state.phase == "pending" ? "已付记账" : "记一笔")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .fixedSize()
                                 .padding(.horizontal, 12)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(Color.coin, in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
 
         default:
             // recorded（默认已记账态）
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(Spent.full(state.cents, kind: state.kind))
-                        .font(.system(size: 26, weight: .semibold, design: .serif)).monospacedDigit()
+                        .font(.system(size: 25, weight: .semibold, design: .serif)).monospacedDigit()
                         .minimumScaleFactor(0.5)
                         .foregroundStyle(Spent.isPositive(state.kind) ? Color.coinText : .white)
                     let line = [state.merchant, state.clock]
@@ -409,7 +418,7 @@ private struct ExpandedBody: View {
                         .joined(separator: " · ")
                     if !line.isEmpty {
                         Text(line)
-                            .font(.system(size: 13))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(Color.soft)
                             .truncationMode(.tail)
                     }
@@ -422,11 +431,11 @@ private struct ExpandedBody: View {
                     if let eid = state.entryID, eid > 0, let ver = state.entryVersion {
                         Button(intent: UndoCaptureEntryIntent(entryID: eid, entryVersion: ver)) {
                             Text("撤回")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(Color.soft)
                                 .fixedSize()
                                 .padding(.horizontal, 12)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(.white.opacity(0.12), in: .capsule)
                         }
                         .buttonStyle(.plain)
@@ -434,18 +443,18 @@ private struct ExpandedBody: View {
                     if let url {
                         Link(destination: url) {
                             Text("修改")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(Color.coinText)
                                 .fixedSize()
                                 .padding(.horizontal, 14)
-                                .frame(height: 36)
+                                .frame(height: 34)
                                 .background(Color.coin.opacity(0.24), in: .capsule)
                                 .contentShape(.capsule)
                         }
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
         }
     }
 }
