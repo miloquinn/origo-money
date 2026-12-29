@@ -1,10 +1,15 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct MoneyApp: App {
     @State private var store = Store()
     @AppStorage("appearance") private var appearance = 0
     @Environment(\.scenePhase) private var scene
+
+    init() {
+        PaymentIsland.start()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -15,7 +20,18 @@ struct MoneyApp: App {
                 .task { await store.boot() }
                 .onChange(of: scene) { if scene == .active { Task { await store.wake() } } }
                 .onOpenURL { url in
-                    guard url.isFileURL, let file = try? readBill(url) else { store.toast = "没有读出这个文件。"; return }
+                    if url.scheme == "jiyuan-money" {
+                        Task { await store.handleQuickLink(url) }
+                        return
+                    }
+                    guard url.isFileURL else { return }
+                    let extType = UTType(filenameExtension: url.pathExtension)
+                    let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType
+                    if extType?.conforms(to: .image) == true || contentType?.conforms(to: .image) == true {
+                        store.receiveVisionImage(url: url)
+                        return
+                    }
+                    guard let file = try? readBill(url) else { store.toast = "没有读出这个文件。"; return }
                     store.receive(file)
                 }
         }
@@ -60,7 +76,13 @@ struct MainView: View {
             Tab("记一笔", systemImage: "plus", value: Page.add, role: addRole) { Color.page.ignoresSafeArea() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .sheet(item: $store.editor) { EditorView(model: $0) }
+        .task(id: store.session) { await store.quick.watch(store.api) }
+        .sheet(item: $store.editor, onDismiss: {
+            store.deliverQueuedVisionCapture()
+        }) { EditorView(model: $0) }
+        .sheet(item: $store.pendingVisionCapture, onDismiss: {
+            Task { await store.runPostCaptureAction() }
+        }) { QuickCaptureSheet(capture: $0).id($0.id) }
         .overlay(alignment: .bottom) { ToastView() }
         .sensoryFeedback(.selection, trigger: store.month)
     }

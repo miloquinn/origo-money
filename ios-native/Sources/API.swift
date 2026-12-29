@@ -79,13 +79,16 @@ enum Token {
     // 仅独立模拟器测试宿主允许无钥匙串签名运行。
     private static var memory: String?
     #endif
-    static func read() -> String? {
+    static func read() -> String? { readWithState().token }
+    static func readWithState() -> (token: String?, locked: Bool) {
         #if DEBUG && targetEnvironment(simulator)
-        if let memory { return memory }
+        if let memory { return (memory, false) }
         #endif
         var out: CFTypeRef?
         let status = SecItemCopyMatching(query.merging([kSecReturnData: true]) { $1 } as CFDictionary, &out)
-        return status == errSecSuccess ? (out as? Data).flatMap { String(data: $0, encoding: .utf8) } : nil
+        if status == errSecInteractionNotAllowed { return (nil, true) }
+        let token = status == errSecSuccess ? (out as? Data).flatMap { String(data: $0, encoding: .utf8) } : nil
+        return (token, false)
     }
     @discardableResult
     static func write(_ value: String?) -> Bool {
@@ -234,6 +237,19 @@ struct API {
         if body != nil { request.setValue(type, forHTTPHeaderField: "Content-Type") }
         let data: Data, response: URLResponse
         do { (data, response) = try await (patient ? Self.patient : Self.session).data(for: request) }
+        catch is CancellationError { throw CancellationError() }
+        catch let urlError as URLError {
+            switch urlError.code {
+            case .cancelled: throw CancellationError()
+            case .timedOut: throw APIError(status: nil, message: "请求超时，请稍后重试或切换更快模型。")
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+                throw APIError(status: nil, message: "当前无网络连接，请检查网络后重试。")
+            case .networkConnectionLost:
+                throw APIError(status: nil, message: "网络连接已中断，请重试。")
+            default:
+                throw APIError(status: nil, message: "无法连接账本，请检查网络后重试。")
+            }
+        }
         catch { throw APIError(status: nil, message: "无法连接账本，请检查网络后重试。") }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -258,12 +274,29 @@ struct API {
         try await post("auth/" + path, fields.merging(["device": UIDevice.current.model]) { $1 }, open: open)
     }
 
-    func assistant(_ body:Data) async throws -> Data {try await send("assistant","POST",body:body,ledger:true,patient:true)}
     /// 官方服务器凭当前记元会话使用本人的元知 AI，不另带元知凭证。
     func origoAssistant(_ body: Data) async throws -> String {
         struct Reply: Decodable { let content: String }
         try requireOfficial()
         return (try decode(await send("assistant/origo", "POST", body: body, ledger: true, patient: true)) as Reply).content
+    }
+    func origoAIStatus() async throws -> OrigoAIStatus {
+        try requireOfficial()
+        return try decode(await send("ai/origo/status"))
+    }
+    func origoVision(jpeg: Data, model: String, bookKind: Book.Kind) async throws -> String {
+        struct Request: Encodable {
+            let image: String
+            let model: String
+            let bookKind: String
+            enum CodingKeys: String, CodingKey { case image, model, bookKind = "book_kind" }
+        }
+        struct Reply: Decodable { let content: String }
+        try requireOfficial()
+        let payload = try JSONEncoder().encode(
+            Request(image: jpeg.base64EncodedString(), model: model, bookKind: bookKind.rawValue)
+        )
+        return (try decode(await send("ai/origo/vision", "POST", body: payload, ledger: true, patient: true)) as Reply).content
     }
 
     // 元知邮箱、密码、验证码和 challenge 只发往官方服务器。
@@ -337,7 +370,10 @@ struct API {
     func load() async throws -> [Entry] { try decode(await send("entries", ledger: true)) }
     /// confirmed 是用户看过重复提示后，服务端随提示给出的确认。
     func create(_ fields: Fields, requestID: String, confirmed: String? = nil) async throws {
-        _ = try await send("entries", "POST", body: JSONEncoder().encode(Body(fields: fields, requestID: requestID, confirmed: confirmed)), ledger: true)
+        _ = try await createReturningEntry(fields, requestID: requestID, confirmed: confirmed)
+    }
+    func createReturningEntry(_ fields: Fields, requestID: String, confirmed: String? = nil) async throws -> Entry {
+        try decode(await send("entries", "POST", body: JSONEncoder().encode(Body(fields: fields, requestID: requestID, confirmed: confirmed)), ledger: true))
     }
     func update(_ entry: Entry, _ fields: Fields) async throws {
         _ = try await send("entries/\(entry.id)", "PUT", body: JSONEncoder().encode(Body(fields: fields, version: entry.version)), ledger: true)
@@ -413,14 +449,47 @@ struct AgentGrant: Decodable, Identifiable {
 
 extension API {
     var mcpURL: URL { base.appending(path: "agent/v1/mcp") }
-    var shortcutURL: URL { base.appending(path: "shortcut") }
+    struct QuickStatus: Decodable, Equatable {
+        let route: String
+        let live: Bool
+        let ai: Bool?
+        let latest: Int?
+    }
+    func quickStatus() async throws -> QuickStatus {
+        try decode(await send("account/quick"))
+    }
+    func quickTicket() async throws -> String {
+        try requireOfficial()
+        struct Reply: Decodable { let ticket: String }
+        let reply: Reply = try await post("account/quick/pair", [:])
+        return reply.ticket
+    }
+    func quickRevoke() async throws -> QuickStatus {
+        try decode(await send("account/quick", "DELETE"))
+    }
+    func quickPush(route: String, pushToken: String) async throws -> QuickStatus {
+        try requireOfficial()
+        guard let environment = Bundle.main.object(forInfoDictionaryKey: "MoneyPushEnvironment") as? String,
+              ["sandbox", "production"].contains(environment) else {
+            throw APIError(status: nil, message: "请检查推送配置。")
+        }
+        return try await post("account/quick/push", ["route": route, "push_token": pushToken, "environment": environment])
+    }
+    func checkQuickEntry(route: String, id: Int) async throws {
+        struct Reply: Decodable { let id: Int }
+        let reply: Reply = try await post("account/quick/open", ["route": route, "entry_id": String(id)])
+        guard reply.id == id else { throw APIError(status: nil, message: "无法核对这笔快记。") }
+    }
+
     var shortcutTemplate: URL? {
-        #if DEBUG
-        return nil
-        #else
-        guard official else { return nil }
-        return Bundle.main.url(forResource: "付款记账", withExtension: "shortcut")
-        #endif
+        guard let file = Bundle.main.url(forResource: "付款记账", withExtension: "shortcut") else { return nil }
+        let target = FileManager.default.temporaryDirectory.appending(path: "记元快记.shortcut")
+        do {
+            if !FileManager.default.contentsEqual(atPath: target.path, andPath: file.path) {
+                try Data(contentsOf: file).write(to: target, options: .atomic)
+            }
+            return target
+        } catch { return nil }
     }
 
     // 单次凭证和后续管理请求共用同一个不可变 API 快照。
@@ -471,6 +540,8 @@ extension API {
     func revokeGrant(_ id: Int) async throws {
         _ = try await send("account/agents/\(id)", "DELETE")
     }
+
+    var shortcutURL: URL { base.appending(path: "shortcut") }
 
     func shortcutStatus() async throws -> (Bool, Int?) {
         struct Status: Decodable {

@@ -44,13 +44,13 @@ struct ChatView: View {
                 ToolbarItem(placement: .principal) {
                     Button(action: openSettings) {
                         HStack(spacing: 5) {
-                            Text(verbatim: chat.config.map(ChatTarget.name) ?? "记账助手")
+                            Text(verbatim: chat.settings.map { $0.summary(for: chat.photo == nil ? .chat : .vision, origoAccount: store.origoAccount) } ?? "记账助手")
                                 .font(.headline).lineLimit(1).truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Color.quiet)
                         }
-                        .frame(maxWidth: 210, minHeight: 44).contentShape(.rect)
+                        .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
                     }
-                    .buttonStyle(.plain).foregroundStyle(Color.ink).accessibilityHint("打开模型设置")
+                    .buttonStyle(.plain).foregroundStyle(Color.ink).accessibilityHint("打开 AI 模型设置")
                 }
                 if !chat.messages.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -94,9 +94,20 @@ struct ChatView: View {
             chat.load(picked)
         }
         .sheet(isPresented: $setting) {
-            ChatSettings(config: store.chatConfig(), talking: !chat.messages.isEmpty || chat.photo != nil || chat.loadingPhoto) { chat.config = store.chatConfig() }
+            NavigationStack {
+                AISettingsView(presentedInSheet: true) {
+                    chat.settings = store.aiSettings()
+                }
+            }
+            .tint(.clay)
         }
-        .onAppear { chat.config = store.chatConfig() }
+        .onAppear {
+            chat.settings = store.aiSettings()
+            consumeVisionChatDraft()
+        }
+        .onDisappear { chat.cancelInFlight() }
+        .onChange(of: store.pendingVisionChatDraft?.0) { consumeVisionChatDraft() }
+        .onChange(of: chat.sending) { if !chat.sending { consumeVisionChatDraft() } }
         .alert(match.map { $0.original == nil } == true ? "原流水已变化" : "可能已有这笔", isPresented: Binding(get: { match != nil }, set: { if !$0 { match = nil } }), presenting: match) { item in
             if item.original != nil { Button("修改原笔") { review(item, asNew: false) } }
             Button("另记一笔") { review(item, asNew: true) }
@@ -116,9 +127,21 @@ struct ChatView: View {
     }
 
     private func openSettings() { typing = false; setting = true }
+    private func consumeVisionChatDraft() {
+        guard let payload = store.pendingVisionChatDraft, !chat.sending else { return }
+        store.pendingVisionChatDraft = nil
+        chat.load(jpegData: payload.0)
+        if chat.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            chat.text = payload.1
+        }
+    }
     private func send() {
-        guard let config = chat.config else { return }
-        if ChatTarget.problem(config) != nil { return openSettings() }
+        let current = store.aiSettings()
+        chat.settings = current
+        let slot: AISlot = chat.photo == nil ? .chat : .vision
+        if current.unavailable || current.runnableProviders(for: slot, origoAccount: store.origoAccount).isEmpty {
+            return openSettings()
+        }
         chat.send(store)
     }
 
@@ -176,8 +199,9 @@ struct ChatView: View {
         .padding(.leading, 44).frame(maxWidth: .infinity, alignment: .trailing)
     }
     private func retry(_ id: UUID) {
-        guard let config = chat.config else { return }
-        if ChatTarget.problem(config) != nil { return openSettings() }
+        let current = store.aiSettings()
+        chat.settings = current
+        if current.unavailable { return openSettings() }
         chat.retry(id, store)
     }
 
@@ -186,6 +210,19 @@ struct ChatView: View {
             if !message.text.isEmpty {
                 Text(verbatim: message.text).foregroundStyle(Color.ink).lineSpacing(3).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+            }
+            if let model = message.usedModel {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "模型：\(model)")
+                        .font(.caption)
+                        .foregroundStyle(Color.quiet)
+                    if let fallback = message.fallbackNote {
+                        Text(verbatim: fallback)
+                            .font(.caption)
+                            .foregroundStyle(Color.warnInk)
+                    }
+                }
+                .padding(.horizontal, 4)
             }
             if !message.drafts.isEmpty {
                 DraftList(drafts: message.drafts, opened: message.opened) { index in
@@ -265,7 +302,7 @@ struct ChatView: View {
                 if let photo = chat.photo { Image(uiImage: photo.thumb).resizable().scaledToFill() } else { ProgressView() }
             }
             .frame(width: 60, height: 60).background(Color.track).clipShape(.rect(cornerRadius: 14, style: .continuous)).accessibilityHidden(true)
-            Text(chat.photo == nil ? "正在处理图片" : chat.config?.custom == true ? "图片会一并发送" : "只发送识别出的文字").font(.footnote).foregroundStyle(Color.quiet)
+            Text(chat.photo == nil ? "正在处理图片" : "图片将交给识图模型直接识别").font(.footnote).foregroundStyle(Color.quiet)
             Spacer(minLength: 0)
             Button { withAnimation(.snappy) { chat.dropPhoto() } } label: {
                 Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Color.quiet).frame(width: 44, height: 44).contentShape(.rect)
@@ -375,143 +412,6 @@ private struct DraftRow: View {
     }
 }
 
-// MARK: 模型设置
-
-private enum ChatTarget {
-    static func clean(_ text: String) -> String {
-        var out = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        while out.hasSuffix("/") { out.removeLast() }
-        return out
-    }
-    static func name(_ config: ChatConfig) -> String {
-        if config.unavailable { return "检查模型设置" }
-        guard config.custom else { return config.yuan ? "元知 AI" : "手机识图" }
-        guard problem(config) == nil, let host = host(config.base) else { return "配置模型" }
-        return "\(host) · \(config.model)"
-    }
-    static func host(_ base: String) -> String? {
-        guard let url = URLComponents(string: clean(base)), let host = url.host, !host.isEmpty else { return nil }
-        return url.port.map { "\(host):\($0)" } ?? host
-    }
-    static func baseError(_ base: String) -> String? {
-        let text = clean(base)
-        if text.isEmpty { return "请填写 API 根地址" }
-        guard let url = URLComponents(string: text), url.scheme?.lowercased() == "https", host(text) != nil else { return "请填写以 https:// 开头的完整地址" }
-        if url.user != nil || url.password != nil || url.query != nil || url.fragment != nil { return "地址里不能带账号、参数或 #" }
-        if url.path.hasSuffix("/chat/completions") { return "只填根地址，去掉末尾的 /chat/completions" }
-        return nil
-    }
-    static func problem(_ config: ChatConfig) -> String? {
-        if config.unavailable { return "无法读取模型设置，请解锁后重试或重新配置。" }
-        guard config.custom else { return nil }
-        if let error = baseError(config.base) { return error }
-        if clean(config.model).isEmpty { return "请填写模型名" }
-        return clean(config.key).isEmpty ? "请填写 Key" : nil
-    }
-}
-
-private struct ChatSettings: View {
-    @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    private let original: ChatConfig
-    private let talking: Bool
-    private let saved: () -> Void
-    @State private var mode: Int
-    private var custom: Bool { mode == 2 }
-    @State private var base: String
-    @State private var model: String
-    @State private var key: String
-    @State private var tried = false
-    @State private var error: String?
-    @State private var leaving = false
-    @FocusState private var focus: Field?
-    private enum Field { case base, model, key }
-
-    init(config: ChatConfig, talking: Bool, saved: @escaping () -> Void) {
-        original = config; self.talking = talking; self.saved = saved
-        _mode = State(initialValue: config.custom ? 2 : config.yuan ? 1 : 0); _base = State(initialValue: config.base)
-        _model = State(initialValue: config.model); _key = State(initialValue: config.key)
-    }
-
-    private var dirty: Bool { (mode == 1) != original.yuan || custom != original.custom || base != original.base || model != original.model || key != original.key }
-    private var moved: Bool {
-        original.unavailable || (mode == 1) != original.yuan || custom != original.custom ||
-        (custom && (ChatTarget.clean(base) != ChatTarget.clean(original.base) || model != original.model || key != original.key))
-    }
-    private var note: String {
-        if custom { return "图片、问题和近期对话会发到这里。" }
-        guard mode == 1 else { return "截图在手机上识别，只发送识别文字和近期对话。" }
-        return "截图仅发送文字。元知 AI 会计入用量并保存对话。"
-    }
-    private var modelError: String? { ChatTarget.clean(model).isEmpty ? "请填写模型名" : nil }
-    private var keyError: String? { key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "请填写 Key" : nil }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if original.unavailable { Text("无法读取原配置，请解锁后重试。保存会替换原配置。").foregroundStyle(Color.danger) }
-                if let error { Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Color.danger) }.listRowBackground(Color.card) }
-                Section {
-                    Picker("模型服务", selection: $mode) {
-                        Text("手机识图").tag(0)
-                        if store.origoAccount { Text("元知 AI").tag(1) }
-                        Text("自定义").tag(2)
-                    }.pickerStyle(.segmented)
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                if custom {
-                    Section {
-                        TextField("API 根地址", text: $base, prompt: Text(verbatim: "https://…/v1")).keyboardType(.URL).textContentType(.URL)
-                            .focused($focus, equals: .base).submitLabel(.next).onSubmit { focus = .model }
-                        hint(ChatTarget.baseError(base))
-                        TextField("模型名", text: $model).keyboardType(.asciiCapable)
-                            .focused($focus, equals: .model).submitLabel(.next).onSubmit { focus = .key }
-                        hint(modelError)
-                        SecureField("Key", text: $key).focused($focus, equals: .key).submitLabel(.done).onSubmit { focus = nil }
-                        hint(keyError)
-                    } footer: { Text("Key 加密保存在本机。") }
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-                }
-                Section {
-                    LabeledContent("发送到") {
-                        Text(verbatim: custom ? ChatTarget.host(base) ?? "待填写" : (mode == 1 ? "元知 AI" : store.serverAddress)).lineLimit(2).truncationMode(.middle)
-                    }
-                } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(note)
-                        if talking, moved { Text("请先清空对话并移除图片，再更换模型。").foregroundStyle(Color.warnInk) }
-                    }
-                }.listRowBackground(Color.card)
-            }
-            .ledgerList().scrollDismissesKeyboard(.interactively)
-            .navigationTitle("模型设置").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", systemImage: "xmark") { if dirty { leaving = true } else { dismiss() } }
-                        .confirmationDialog("还有没保存的修改。", isPresented: $leaving, titleVisibility: .visible) {
-                            Button("放弃修改", role: .destructive) { dismiss() }
-                            Button("继续编辑", role: .cancel) {}
-                        }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("保存", systemImage: "checkmark", action: save).buttonStyle(.glassProminent) }
-            }
-        }
-        .tint(.clay).interactiveDismissDisabled(dirty)
-    }
-
-    @ViewBuilder private func hint(_ text: String?) -> some View {
-        if tried, let text { Text(text).font(.footnote).foregroundStyle(Color.danger) }
-    }
-    private func save() {
-        tried = true; focus = nil; error = nil
-        if talking && moved { error = "请先清空对话并移除图片，再更换模型。"; return }
-        let next = ChatConfig(custom: custom, base: ChatTarget.clean(base), model: model.trimmingCharacters(in: .whitespacesAndNewlines),
-                              key: key.trimmingCharacters(in: .whitespacesAndNewlines), yuan: mode == 1)
-        guard ChatTarget.problem(next) == nil else { return }
-        do { try store.saveChatConfig(next); saved(); dismiss() } catch { self.error = chatMessage(error, "没有保存，请重试。") }
-    }
-}
-
 private func chatMessage(_ error: Error, _ fallback: String) -> String {
     (error as? APIError)?.message ?? (error as? LocalizedError)?.errorDescription ?? fallback
 }
@@ -529,6 +429,8 @@ private final class ChatSession {
         /// 收到回复后就释放原图，只留缩略图。
         var jpeg: Data?
         var drafts: [ChatDraft] = []
+        var usedModel: String?
+        var fallbackNote: String?
         var opened = Set<Int>()
         var state = State.done
 
@@ -552,7 +454,7 @@ private final class ChatSession {
         }
     }
 
-    var config: ChatConfig?
+    var settings: AIModelSettings?
     var text = ""
     private(set) var messages: [Message] = []
     private(set) var sending = false
@@ -567,7 +469,7 @@ private final class ChatSession {
     @ObservationIgnored private var task: Task<Void, Never>?
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var ready: Bool { config != nil && !sending && !loadingPhoto && (!trimmed.isEmpty || photo != nil) }
+    var ready: Bool { !sending && !loadingPhoto && (!trimmed.isEmpty || photo != nil) }
 
     func send(_ store: Store) {
         guard ready else { return }
@@ -588,6 +490,9 @@ private final class ChatSession {
         finish()
         for i in messages.indices { if case .waiting = messages[i].state { messages[i].state = .failed("已停止等待，内容可能已经发出。") } }
     }
+    func cancelInFlight() {
+        if sending { finish() }
+    }
     func clear() { finish(); messages = [] }
 
     private func finish() { job += 1; task?.cancel(); task = nil; sending = false }
@@ -596,7 +501,7 @@ private final class ChatSession {
     }
 
     private func run(_ id: UUID, _ store: Store) {
-        guard let config, let message = messages.first(where: { $0.id == id }) else { return }
+        guard let message = messages.first(where: { $0.id == id }) else { return }
         // 没成功的消息不算上下文，剩下的总是一问一答，按双数截取。
         let history = messages.filter { if case .done = $0.state { $0.id != id } else { false } }.suffix(20).map(\.turn)
         change(id) { $0.state = .waiting }
@@ -604,14 +509,14 @@ private final class ChatSession {
         let mine = job
         task = Task {
             do {
-                let reply = try await store.chat(config, history: history, text: message.text, jpeg: message.jpeg)
+                let reply = try await store.chatWithAI(history: history, text: message.text, jpeg: message.jpeg)
                 guard mine == job else { return }
                 let words = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if words.isEmpty, reply.drafts.isEmpty {
                     change(id) { $0.state = .failed("没有收到内容，请重试。") }
                 } else {
                     change(id) { $0.state = .done; $0.jpeg = nil }
-                    messages.append(Message(mine: false, text: words, drafts: reply.drafts))
+                    messages.append(Message(mine: false, text: words, drafts: reply.drafts, usedModel: reply.usedModel, fallbackNote: reply.fallbackNote))
                     AccessibilityNotification.Announcement(reply.drafts.isEmpty ? "收到回复" : "收到回复，有 \(reply.drafts.count) 份草稿待核对").post()
                 }
             } catch {
@@ -646,6 +551,14 @@ private final class ChatSession {
             }.value
         }
     }
+    func load(jpegData data: Data) {
+        prepare {
+            await Task.detached(priority: .userInitiated) {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as ChatPhoto? }
+                return try? ChatPhoto(source: source)
+            }.value
+        }
+    }
     private func prepare(_ read: @escaping () async -> ChatPhoto?) {
         dropPhoto()
         loadingPhoto = true
@@ -674,7 +587,7 @@ private struct ChatPhoto: Transferable, Sendable {
         try self.init(source: source)
     }
     init(source: CGImageSource) throws {
-        guard let image = Self.sample(source, 1600), let data = Self.encode(image),
+        guard let image = Self.sample(source, 1024), let data = Self.encode(image),
               let small = CGImageSourceCreateWithData(data as CFData, nil).flatMap({ Self.sample($0, 600) })
         else { throw CocoaError(.fileReadCorruptFile) }
         jpeg = data
@@ -688,13 +601,13 @@ private struct ChatPhoto: Transferable, Sendable {
         ] as CFDictionary)
     }
     private static func encode(_ image: CGImage) -> Data? {
-        for side in [1600, 1280, 1024, 768] {
+        for side in [1024, 896, 768] {
             guard let flat = flatten(image, side) else { return nil }
-            for quality in [0.82, 0.68, 0.5] {
+            for quality in [0.78, 0.65, 0.5] {
                 let out = NSMutableData()
                 guard let target = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
                 CGImageDestinationAddImage(target, flat, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-                if CGImageDestinationFinalize(target), out.length <= 1_500_000 { return out as Data }
+                if CGImageDestinationFinalize(target), out.length <= 450_000 { return out as Data }
             }
         }
         return nil

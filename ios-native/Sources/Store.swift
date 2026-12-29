@@ -46,7 +46,18 @@ final class Store {
     var page: Page = .overview
     var filter = LedgerFilter()
     var editor: EditorModel?
+    enum PostCaptureAction {
+        case editEntry(Int)
+        case reviewDraft(ChatDraft)
+        case handoffToChat(Data, String)
+    }
+
     var incoming: IncomingFile?
+    let quick = QuickRegistration()
+    var pendingVisionCapture: QuickCaptureImage?
+    var postCaptureAction: PostCaptureAction?
+    var pendingVisionChatDraft: (Data, String)?
+    private var queuedVisionJPEG: Data?
     var toast: String?
     var path: [Route] = []
     /// 只在内存里停留到用户确认已保存。
@@ -61,6 +72,7 @@ final class Store {
     private var booksDone = 0
     private var switchJob = 0
     private var iconsJob = 0
+    private var shortcutEditBusy = false
     private var newest: Task<Bool, Never>?
     private var generation = 0
     private(set) var session = 0
@@ -81,7 +93,7 @@ final class Store {
     /// 登录、注册、开通、找回和改密都从这里换上新会话。
     func enter(_ auth: Auth) async {
         let same = phase == .ready && user?.id == auth.user.id
-        if same { session += 1; generation += 1; newest = nil; path = [] } else { reset(); phase = .boot }
+        if same { quick.clear(); session += 1; generation += 1; newest = nil; path = [] } else { reset(); phase = .boot }
         let saved = Token.write(auth.token)
         // 换人时 reset 已回到个人账本，同一个人改密则留在原账本。
         api = API(token: auth.token, book: book.id)
@@ -130,8 +142,164 @@ final class Store {
 
     /// 回到前台时静默刷新，几个事件叠在一起时只取一次。
     func wake() async {
-        guard phase == .ready, Date.now.timeIntervalSince(lastTry) > 3 else { return }
-        await refresh()
+        guard phase == .ready else { return }
+        deliverQueuedVisionCapture()
+        if ShortcutSync.hasNewRecord(since: lastTry) || Date.now.timeIntervalSince(lastTry) > 3 {
+            await refresh()
+        }
+    }
+
+    func presentVisionCapture(jpeg: Data) {
+        if phase == .ready {
+            if editor != nil || pendingVisionCapture != nil {
+                queuedVisionJPEG = jpeg
+            } else {
+                pendingVisionCapture = QuickCaptureImage(jpeg: jpeg, thumb: VisionImageCoder.thumbnail(from: jpeg))
+            }
+        } else if case .login = phase {
+            phase = .login("请先登录，再使用 AI 识图记账。")
+        } else {
+            queuedVisionJPEG = jpeg
+        }
+    }
+
+    func receiveVisionImage(url: URL) {
+        let inboxRoot = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appending(path: "Inbox", directoryHint: .isDirectory)
+            .standardizedFileURL.path
+        let shouldClean = inboxRoot.map { url.standardizedFileURL.path.hasPrefix($0 + "/") } ?? false
+        if case .login = phase {
+            if shouldClean { try? FileManager.default.removeItem(at: url) }
+            phase = .login("请先登录，再使用 AI 识图记账。")
+            return
+        }
+        let ticket = session
+        Task {
+            let jpeg = await Task.detached(priority: .userInitiated) {
+                defer {
+                    if shouldClean { try? FileManager.default.removeItem(at: url) }
+                }
+                return VisionImageCoder.prepareJPEG(from: url)
+            }.value
+            guard ticket == session else { return }
+            guard let jpeg else {
+                toast = "没有读出这张截图，请重试。"
+                return
+            }
+            presentVisionCapture(jpeg: jpeg)
+        }
+    }
+
+    func deliverQueuedVisionCapture() {
+        guard phase == .ready, editor == nil, pendingVisionCapture == nil, let jpeg = queuedVisionJPEG else { return }
+        queuedVisionJPEG = nil
+        pendingVisionCapture = QuickCaptureImage(jpeg: jpeg, thumb: VisionImageCoder.thumbnail(from: jpeg))
+    }
+
+    /// 串行执行 QuickCaptureSheet 关闭后的后续跳转，绝不并发弹双 sheet，且严格保证已切回个人账本。
+    func runPostCaptureAction() async {
+        guard let action = postCaptureAction else {
+            deliverQueuedVisionCapture()
+            return
+        }
+        postCaptureAction = nil
+        let ticket = session
+        switch action {
+        case .editEntry(let id):
+            await openEntryForEdit(id: id)
+        case .reviewDraft(let draft):
+            guard await ensurePersonalBook(ticket: ticket) else { return }
+            reviewChat(draft, asNew: true)
+        case .handoffToChat(let jpeg, let hint):
+            guard await ensurePersonalBook(ticket: ticket) else { return }
+            pendingVisionChatDraft = (jpeg, hint)
+            page = .chat
+        }
+    }
+
+    private func ensurePersonalBook(ticket: Int) async -> Bool {
+        guard ticket == session, phase == .ready, editor == nil, incoming == nil, writes == 0 else { return false }
+        if book.id == Book.personal.id { return true }
+        if path.contains(.bills), importOwner != nil {
+            toast = "当前正在导入账单，请完成后再操作。"
+            return false
+        }
+        let previousPage = page
+        page = .overview
+        do {
+            try await open(.personal)
+        } catch {
+            if ticket == session {
+                page = previousPage
+                toast = "暂时无法切回个人账本，请稍后重试。"
+            }
+            return false
+        }
+        return ticket == session && phase == .ready && book.id == Book.personal.id
+    }
+
+    func handleQuickLink(_ url: URL) async {
+        guard let link = QuickPaymentLink(url) else { return }
+        switch link {
+        case .capture:
+            guard phase == .ready else {
+                if case .login = phase { phase = .login("请先登录，再使用 AI 识图记账。") }
+                return
+            }
+            if let image = UIPasteboard.general.image,
+               let data = image.jpegData(compressionQuality: 0.9),
+               let jpeg = VisionImageCoder.prepareJPEG(from: data) {
+                UIPasteboard.general.items = []
+                presentVisionCapture(jpeg: jpeg)
+            } else {
+                toast = "没有读到剪贴板里的截图，请重试。"
+            }
+        case .paired:
+            if api.official, api.token != nil { await quick.refresh(api, force: true) }
+        case .edit(let route, let id):
+            if api.official, api.token != nil { await openEntryForEdit(id: id, quickRoute: route) }
+        }
+    }
+
+    func openEntryForEdit(id: Int, quickRoute: String? = nil) async {
+        guard phase == .ready, id > 0, editor == nil, incoming == nil, writes == 0, !shortcutEditBusy else { return }
+        shortcutEditBusy = true
+        defer { shortcutEditBusy = false }
+        let ticket = session
+        if let route = quickRoute {
+            do { try await api.checkQuickEntry(route: route, id: id) }
+            catch {
+                if ticket == session { toast = (error as? APIError)?.message ?? "请稍后再打开这笔快记。" }
+                return
+            }
+            guard ticket == session, phase == .ready, editor == nil, incoming == nil, writes == 0 else { return }
+        }
+        let needsSwitch = book.id != Book.personal.id
+        if needsSwitch {
+            if path.contains(.bills), importOwner != nil { return }
+            let previousPage = page
+            page = .overview
+            do { try await open(.personal) } catch {
+                if ticket == session { page = previousPage; toast = "暂时无法切回个人账本，请稍后重试。" }
+                return
+            }
+        }
+        guard ticket == session, phase == .ready, book.id == Book.personal.id else { return }
+        if !needsSwitch, !(await refresh()) {
+            if ticket == session { toast = "暂时无法同步，请联网后重试。" }
+            return
+        }
+        guard ticket == session, phase == .ready, book.id == Book.personal.id,
+              editor == nil, incoming == nil, writes == 0 else { return }
+        filter = LedgerFilter()
+        page = .ledger
+        if let target = entries.first(where: { $0.id == id }) {
+            if quickRoute != nil { PaymentIsland.dismiss(entry: id) }
+            month = target.month
+            editor = EditorModel(store: self, entry: target)
+        } else {
+            toast = "未找到这笔流水，可能已在其他设备删除。"
+        }
     }
 
     private func accept(_ list: [Entry]) {
@@ -143,6 +311,7 @@ final class Store {
         if list != entries { withAnimation(phase == .ready ? .snappy : nil) { entries = list } }
         if phase != .ready {
             withAnimation { phase = .ready }
+            deliverQueuedVisionCapture()
         } else { editor?.sync() }
     }
 
@@ -161,27 +330,60 @@ final class Store {
         reset()
         withAnimation { phase = .login("登录已过期，请重新登录。") }
     }
+    private var endingSession = false
     func logout() {
+        guard !endingSession else { return }
+        guard quick.mayHaveKey(api) else { finishLogout(); return }
+        // Never leave a functioning shortcut for a previous user after switching.
+        // Account logout and its cascading revocation happen in one transaction.
+        endingSession = true
+        let old = api, ticket = session
+        Task {
+            defer { endingSession = false }
+            do { try await old.logout() }
+            catch let failure as APIError where failure.status == 401 { /* Already expired. */ }
+            catch {
+                guard session == ticket else { return }
+                let message = "请联网后再退出，以便同时断开这台手机的快记。"
+                if case .failed = phase { phase = .failed(message) } else { toast = message }
+                return
+            }
+            guard session == ticket else { return }
+            finishLogout(revoked: true)
+        }
+    }
+
+    private func finishLogout(revoked: Bool = false) {
         let old = api
-        reset()
-        withAnimation { phase = .login("已退出。" + Self.welcome) }
-        guard old.token != nil else { return }
+        let cleared = reset()
+        withAnimation {
+            phase = .login(cleared ? ("已退出。" + Self.welcome) : "已退出，但本机钥匙串未能清除旧凭证，请解锁后重试。")
+        }
+        guard !revoked, old.token != nil else { return }
         // 本机先清空，服务端退出不影响界面。
         let job = UIApplication.shared.beginBackgroundTask()
         Task { try? await old.logout(); UIApplication.shared.endBackgroundTask(job) }
     }
     /// 清掉属于上一个会话的全部内容，在途请求凭 session 和 generation 作废。
-    private func reset() {
+    @discardableResult
+    private func reset() -> Bool {
         session += 1
         generation += 1
         newest = nil
-        Token.write(nil)
+        let cleared = Token.write(nil)
+        ShortcutSync.clear()
+        quick.clear()
+        pendingVisionCapture = nil
+        postCaptureAction = nil
+        pendingVisionChatDraft = nil
+        queuedVisionJPEG = nil
         api = API(token: nil); user = nil; recoveryCode = nil
         icons = [:]; iconsJob += 1
         book = .personal; books = [.personal]; importOwner = nil; booksDone = booksJob; switchJob += 1
         editor = nil; incoming = nil; toast = nil; entries = []; stale = nil; syncedAt = ""
         filter = LedgerFilter(); path = []; page = .overview
         month = Day.thisMonth; seenMonth = month; lastTry = .distantPast
+        return cleared
     }
 
     // MARK: 账本
@@ -276,6 +478,12 @@ final class Store {
         if normalized==serverAddress { return }
         guard Token.write(nil) else {throw serviceError("无法移除旧凭证，请解锁后重试")}
         UserDefaults.standard.set(address.isEmpty ? nil : normalized,forKey:"moneyServer")
+        ShortcutSync.clear()
+        quick.clear()
+        pendingVisionCapture = nil
+        postCaptureAction = nil
+        pendingVisionChatDraft = nil
+        queuedVisionJPEG = nil
         session += 1; incoming=nil
         api=API(token:nil); serverAddress=normalized;phase = .login("")
     }

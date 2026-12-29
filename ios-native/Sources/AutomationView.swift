@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 // MARK: 共用
@@ -101,7 +102,6 @@ private struct IdentityFields: View {
 /// 只显示这一次的码。只留在内存，关闭即清除。
 private struct SecretView: View {
     let title: String, code: String, copy: String, intro: String, note: String
-    var template: URL? = nil
     let close: () -> Void
     var body: some View {
         Form {
@@ -111,11 +111,6 @@ private struct SecretView: View {
                 CopyButton(title: copy, done: "已复制，5 分钟后清除") {
                     // 只留在本机剪贴板，不经通用剪贴板同步。
                     UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(300)])
-                }
-                if let template {
-                    ShareLink(item: template, preview: SharePreview("付款记账")) {
-                        SettingRow("保存付款记账模板", icon: "square.and.arrow.up")
-                    }
                 }
             } header: {
                 Text(intro).font(.body).foregroundStyle(Color.quiet).textCase(nil).padding(.bottom, 8)
@@ -427,191 +422,223 @@ private struct GrantSheet: View {
     }
 }
 
-// MARK: 快捷指令
-
-private enum ShortcutAction: Identifiable {
-    case create, rotate, stop
-    var id: Self { self }
-    var title: String { switch self { case .create: "生成专用码"; case .rotate: "轮换专用码"; case .stop: "停用快捷指令" } }
-    var action: String { switch self { case .create: "生成"; case .rotate: "轮换"; case .stop: "停用" } }
-    var note: String {
-        switch self {
-        case .create: "专用码只能记入个人账本，不能查看流水。如果在别处生成过，旧码会立即失效。"
-        case .rotate: "旧码会立即失效。已经添加的快捷指令要换成新码才能继续记账。"
-        case .stop: "旧码会立即失效，快捷指令不能再记账。已有流水不受影响。"
-        }
-    }
-}
+// MARK: 快捷指令（极简 2 步配置 · 纯视觉 AI 识图）
 
 struct ShortcutView: View {
     @Environment(Store.self) private var store
-    var body: some View { ShortcutPage().id(store.session) }
-}
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("visionQuickSetupDone") private var setupDone = false
+    @State private var step = 1
+    @State private var template: URL?
+    @State private var settings = AIModelSettings()
+    @State private var pickingTest = false
+    @State private var pickedItem: PhotosPickerItem?
+    @State private var loadingTest = false
+    @State private var openAISettings = false
 
-private struct ShortcutPage: View {
-    @Environment(Store.self) private var store
-    @Environment(\.openURL) private var openURL
-    @State private var enabled: Bool?
-    @State private var deviceId: Int?
-    @State private var loader = Submission()
-    @State private var sheet: ShortcutAction?
-
-    private var personal: String { store.latest(.personal).name }
-    private var status: String? {
-        if let enabled { return enabled ? "已启用" : "未启用" }
-        return loader.error == nil ? nil : "未读取"
+    private var hasVisionModel: Bool {
+        !settings.unavailable && !settings.runnableProviders(for: .vision, origoAccount: store.origoAccount).isEmpty
     }
 
     var body: some View {
+        Group {
+            if setupDone {
+                readyView
+            } else {
+                wizardView
+            }
+        }
+        .background(Color.page.ignoresSafeArea())
+        .navigationTitle("快捷记账")
+        .navigationBarTitleDisplayMode(.inline)
+        .animation(reduced ? nil : .snappy(duration: 0.25), value: step)
+        .animation(reduced ? nil : .snappy(duration: 0.25), value: setupDone)
+        .onAppear {
+            template = store.api.shortcutTemplate
+            settings = store.aiSettings()
+        }
+        .photosPicker(isPresented: $pickingTest, selection: $pickedItem, matching: .images)
+        .onChange(of: pickedItem) {
+            guard let item = pickedItem else { return }
+            pickedItem = nil
+            loadingTest = true
+            Task {
+                defer { loadingTest = false }
+                if let raw = try? await item.loadTransferable(type: Data.self),
+                   let jpeg = VisionImageCoder.prepareJPEG(from: raw) {
+                    store.presentVisionCapture(jpeg: jpeg)
+                } else {
+                    store.toast = "没有读出这张图片，请换一张。"
+                }
+            }
+        }
+        .navigationDestination(isPresented: $openAISettings) {
+            AISettingsView()
+        }
+    }
+
+    private var wizardView: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                HStack(spacing: 6) {
+                    ForEach(1...2, id: \.self) { i in
+                        Capsule().fill(i <= step ? Color.clay : Color.hairline).frame(height: 4)
+                    }
+                }
+                .frame(maxWidth: 88)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("第 \(step) 步，共 2 步")
+
+                if !hasVisionModel {
+                    VStack(spacing: 10) {
+                        Label("还没有可用的识图模型", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.warnInk)
+                        Text("截屏后将直接交给 AI 视觉识图，请先在「AI 模型」中启用或添加自定义模型。")
+                            .font(.footnote)
+                            .foregroundStyle(Color.quiet)
+                        Button("前往配置 AI 模型") { openAISettings = true }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.warnSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+
+                if step == 1 {
+                    lead(
+                        "square.and.arrow.down",
+                        "添加「记元快记」",
+                        "只需 3 个系统动作，无需配对码。点下方存入「文件」后，轻点该文件即可添加到快捷指令。"
+                    )
+                    if let template {
+                        ShareLink(item: template, preview: SharePreview("记元快记")) {
+                            primary("获取快捷指令", icon: "square.and.arrow.up")
+                        }
+                        .buttonStyle(.glassProminent)
+                    } else {
+                        Text("当前构建未包含签名模板。").foregroundStyle(Color.quiet)
+                    }
+                    Button("已添加，下一步") { step = 2 }
+                        .frame(minHeight: 44)
+                } else {
+                    lead(
+                        "hand.tap",
+                        "轻点两下背面",
+                        "在 iPhone「设置」里依次打开下列选项，之后在任意付款页轻点两下背面就能直接 AI 识图记账。"
+                    )
+                    VStack(spacing: 0) {
+                        let items = ["辅助功能", "触控", "轻点背面", "轻点两下", "记元快记"]
+                        ForEach(items.indices, id: \.self) { i in
+                            HStack {
+                                Text(items[i]).fontWeight(i == 4 ? .semibold : .regular)
+                                Spacer()
+                                Image(systemName: i == 4 ? "square.2.layers.3d" : "chevron.down")
+                                    .font(.footnote)
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(i == 4 ? Color.clayText : Color.ink)
+                            .padding(.vertical, 12)
+                            if i < 4 { Divider() }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    Button {
+                        setupDone = true
+                    } label: {
+                        primary("完成设置", icon: "checkmark")
+                    }
+                    .buttonStyle(.glassProminent)
+
+                    Button("返回上一步") { step = 1 }
+                        .frame(minHeight: 44)
+                }
+            }
+            .frame(maxWidth: 440)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private var readyView: some View {
         Form {
             Section {
-                HStack(spacing: 12) {
-                    SettingRow("状态", icon: "checkmark.circle", value: status)
-                    if status == nil { ProgressView().controlSize(.small) }
+                Button { openAISettings = true } label: {
+                    SettingRow(
+                        "识图模型",
+                        icon: "sparkles",
+                        value: settings.summary(for: .vision, origoAccount: store.origoAccount)
+                    )
                 }
-                SettingRow("记入", icon: "book.closed", value: personal)
-                if store.api.shortcutTemplate == nil, let deviceId {
-                    Button {
-                        UIPasteboard.general.string = String(deviceId)
-                        store.toast = "已复制本机编号"
-                    } label: {
-                        SettingRow("本机编号", icon: "iphone", value: String(deviceId))
-                    }.accessibilityHint("复制本机编号")
-                }
-                if let error = loader.error {
-                    Text(error).foregroundStyle(Color.danger)
-                    Button("重试", action: reload)
-                }
-            } footer: { Text("付款成功时轻点背面。只发送截图文字，退款先核对。") }
-                .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-            if store.needsSetup { SetupFirst() } else { setup }
-            Section {
-                if store.api.shortcutTemplate == nil { Guide(title: "手动配置", icon: "list.number", steps: steps) }
-                Guide(title: "轻点背面记账", icon: "hand.tap", steps: [
-                    "在 iPhone 打开“设置 → 辅助功能 → 触控 → 轻点背面”。",
-                    "选“轻点两下”，再选“付款记账”。",
-                    "付款成功页还在屏幕上时，轻点两下手机背面。"
-                ])
-            }.listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-            if enabled == true, !store.needsSetup {
-                Section {
-                    if store.api.shortcutTemplate != nil {
-                        Button { sheet = .rotate } label: { SettingRow("更换配置码", icon: "key") }
-                            .disabled(deviceId == nil)
+                SettingRow("记入账本", icon: "book.closed", value: store.latest(.personal).name)
+                Toggle(isOn: Binding(
+                    get: { settings.autoRecordQuickCapture },
+                    set: { next in
+                        var updated = settings
+                        updated.autoRecordQuickCapture = next
+                        if (try? store.saveAISettings(updated)) != nil {
+                            settings = store.aiSettings()
+                        }
                     }
-                    Button(role: .destructive) { sheet = .stop } label: { Text("停用快捷指令").foregroundStyle(Color.danger) }
-                } footer: { if store.origoAccount { Text("在元知修改密码不会停用专用码，需要在这里停用。") } }
-                    .listRowBackground(Color.card)
-            }
-        }
-        .ledgerList().listSectionSpacing(20).navigationTitle("快捷指令").navigationBarTitleDisplayMode(.inline)
-        .onAppear(perform: reload)
-        .sheet(item: $sheet, onDismiss: reload) { ShortcutSheet(kind: $0, device: store.api.shortcutTemplate == nil ? nil : deviceId) }
-    }
-
-    @ViewBuilder private var setup: some View {
-        Section {
-            if let template = store.api.shortcutTemplate {
-                if enabled == false {
-                    Button { sheet = .create } label: { SettingRow("配置付款记账", icon: "wand.and.stars") }
-                        .disabled(deviceId == nil)
-                } else if enabled == true {
-                    ShareLink(item: template, preview: SharePreview("付款记账")) { SettingRow("保存付款记账模板", icon: "square.and.arrow.up") }
+                )) {
+                    Text("已付款单笔自动入账").foregroundStyle(Color.ink)
                 }
-            } else {
-                AddressRows(title: "记账地址", url: store.api.shortcutURL)
-                Button { sheet = enabled == true ? .rotate : .create } label: {
-                    SettingRow(enabled == true ? "轮换专用码" : "生成专用码", icon: "key")
-                }.disabled(enabled == nil)
+            } footer: {
+                Text("截屏后直接交给 AI 视觉识别，不再使用本地文字提取；首位无额度或异常时自动回退至备用模型。")
             }
-            Button {
-                openURL(URL(string: "shortcuts://")!) { if !$0 { store.toast = "没有打开快捷指令，请确认已安装。" } }
-            } label: {
-                HStack(spacing: 12) {
-                    SettingRow("打开快捷指令 App", icon: "square.2.layers.3d")
-                    Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Color.quiet).accessibilityHidden(true)
-                }.contentShape(.rect)
-            }
-        } footer: {
-            if store.api.shortcutTemplate != nil, enabled == true {
-                Text("已安装的指令可继续用。新模板只需粘贴一次配置码。")
-            }
-        }
-        .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-    }
+            .listRowBackground(Color.card)
+            .listRowSeparatorTint(.hairline)
 
-    private var steps: [String] {
-        [
-            "在快捷指令 App 新建“付款记账”，依次添加“截屏”和“从图像中提取文本”。",
-            "添加“获取 URL 内容”，填入记账地址，方法选 POST。",
-            "添加头部 Authorization，值为 Bearer 加空格和专用码。",
-            "请求体选 JSON。device_id 填本机编号，text 填提取的文本，request_id 填每次不同的编号，6 至 100 位，只用字母、数字、下划线或短横线。",
-            "添加“显示通知”，内容用返回结果里的 message。"
-        ]
-    }
-    private func reload() {
-        loader.cancel()
-        loader.run(store) { try await $0.shortcutStatus() } done: { enabled = $0.0; deviceId = $0.1 }
-    }
-}
-
-private struct ShortcutSheet: View {
-    let kind: ShortcutAction
-    let device: Int?
-    @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var password = ""
-    @State private var code = ""
-    @State private var secret: String?
-    @State private var tried = false
-    @State private var confirming = false
-    @State private var job = Submission()
-    @FocusState private var focus: AccountField?
-
-    var body: some View {
-        NavigationStack {
-            if let secret {
-                if let device, let template = store.api.shortcutTemplate {
-                    SecretView(title: "添加付款记账", code: secret + "." + String(device), copy: "复制配置码",
-                               intro: "复制配置码，保存模板到“文件”。打开模板，粘贴一次即可。",
-                               note: "已包含本机编号。配置码只显示这一次，请勿转发。", template: template) { dismiss() }
-                } else {
-                    SecretView(title: "保存专用码", code: secret, copy: "复制专用码",
-                               intro: "把专用码填进“付款记账”快捷指令。只显示这一次。",
-                               note: "请勿转发已配置的快捷指令。") { dismiss() }
+            Section {
+                Button {
+                    pickingTest = true
+                } label: {
+                    HStack {
+                        SettingRow("选一张截图实测 AI 识图", icon: "photo.on.rectangle.angled")
+                        if loadingTest { ProgressView().controlSize(.small) }
+                    }
                 }
-            } else {
-                AccountForm(title: kind.title, action: kind.action, note: kind.note, job: job, submit: submit) {
-                    IdentityFields(origo: store.origoAccount, password: $password, code: $code, focus: $focus, tried: tried, submit: submit)
+                .disabled(loadingTest)
+
+                if let template {
+                    ShareLink(item: template, preview: SharePreview("记元快记")) {
+                        SettingRow("重新获取「记元快记」", icon: "square.and.arrow.down", value: "3 步免配对")
+                    }
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(job.busy) } }
-                .alert(kind == .stop ? "停用快捷指令？" : "轮换专用码？", isPresented: $confirming) {
-                    Button("取消", role: .cancel) {}
-                    Button(kind == .stop ? "停用" : "轮换", role: .destructive, action: send)
-                } message: { Text(kind.note) }
+                Button {
+                    step = 2
+                    setupDone = false
+                } label: {
+                    SettingRow("查看轻点背面步骤", icon: "hand.tap")
+                }
             }
+            .listRowBackground(Color.card)
+            .listRowSeparatorTint(.hairline)
         }
-        .modifier(Shield()).tint(.clay)
-        .interactiveDismissDisabled(job.busy || secret != nil)
-        .onChange(of: job.error) { if job.error != nil { code = "" } }
+        .ledgerList()
+        .listSectionSpacing(18)
     }
 
-    private func submit() {
-        guard !job.busy else { return }
-        tried = true
-        if password.isEmpty { focus = .current; return }
-        focus = nil
-        if kind == .create { send() } else { confirming = true }
-    }
-    private func send() {
-        let revoke = kind == .stop, password = password, code = store.origoAccount ? code.tidy : ""
-        job.run(store, unsure: revoke ? "专用码可能已停用，请关闭后核对状态。" : "旧码可能已失效，请重新生成一次。") { api in
-            let value = try await api.changeShortcut(revoke: revoke, password: password, code: code)
-            guard revoke || value?.isEmpty == false else { throw APIError(status: nil, message: "没有收到专用码。") }
-            return value
-        } done: { value in
-            self.password = ""; self.code = ""
-            if revoke { store.toast = "快捷指令已停用"; dismiss() } else { secret = value }
+    private func lead(_ symbol: String, _ title: String, _ copy: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 36, weight: .medium))
+                .foregroundStyle(Color.clayText)
+                .frame(width: 76, height: 76)
+                .background(Color.clay.opacity(0.09), in: .circle)
+                .accessibilityHidden(true)
+                .padding(.bottom, 8)
+            Text(title).font(.title2.weight(.semibold)).foregroundStyle(Color.ink)
+            Text(copy).foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true).lineSpacing(4)
         }
+        .padding(.top, 12)
+    }
+
+    private func primary(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 42)
     }
 }

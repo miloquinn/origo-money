@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.9.4"
-    CURRENT_PROJECT_VERSION: "19"
+    MARKETING_VERSION: "1.11.0"
+    CURRENT_PROJECT_VERSION: "30"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Money:
@@ -15,9 +15,17 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - Shared
       - Assets.xcassets
       - AppIcon.icon
       - AppIconHanzi.icon
+    dependencies:
+      - target: MoneyIsland
+        embed: true
+    entitlements:
+      path: Money.entitlements
+      properties:
+        aps-environment: development
     postBuildScripts:
       - name: 可选的付款记账模板
         basedOnDependencyAnalysis: false
@@ -33,6 +41,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xin.origo.money
+        MONEY_PUSH_ENV: production
         PRODUCT_NAME: Money
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconHanzi
@@ -43,6 +52,11 @@ targets:
     info:
       path: Info.plist
       properties:
+        NSSupportsLiveActivities: true
+        MoneyPushEnvironment: $(MONEY_PUSH_ENV)
+        CFBundleURLTypes:
+          - CFBundleURLName: xin.origo.money.payment
+            CFBundleURLSchemes: [jiyuan-money]
         NSCameraUsageDescription: 拍摄票据或账单，用于识别记账内容。
         CFBundleDisplayName: 记元
         CFBundleDevelopmentRegion: zh-Hans
@@ -56,10 +70,37 @@ targets:
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         LSSupportsOpeningDocumentsInPlace: false
         CFBundleDocumentTypes:
+          - CFBundleTypeName: 截屏记账
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image]
           - CFBundleTypeName: 账单
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.comma-separated-values-text, org.openxmlformats.spreadsheetml.sheet]
+  MoneyIsland:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Shared
+      - path: Island
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xin.origo.money.island
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: xin.origo.money.debug.island
+    info:
+      path: Island/Info.plist
+      properties:
+        CFBundleDisplayName: 记元快记
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
 schemes:
   Money:
     build: { targets: { Money: all } }

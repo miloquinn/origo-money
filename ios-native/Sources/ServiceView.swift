@@ -83,24 +83,6 @@ private struct ServerForm: View {
     }
 }
 
-// MARK: 元知 AI
-
-struct AIView: View {
-    @Environment(Store.self) private var store
-    var body: some View {
-        Form {
-            Section {
-                SettingRow("状态", icon: "waveform.path.ecg", value: "可直接使用")
-                Button { store.page = .chat } label: {
-                    SettingRow("打开对话", icon: "bubble.left.and.text.bubble.right")
-                }
-            } footer: { Text("元知 AI 会计入用量并保存对话。") }
-                .listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-        }
-        .ledgerList().navigationTitle("元知 AI").navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 struct ServerView: View {
     @Environment(Store.self) private var store
     var body: some View {
@@ -112,7 +94,7 @@ struct ServerView: View {
                 } icon: { SettingIcon(name: "link") }
             } footer: {
                 Text("退出登录后可切换服务器，账本不会自动迁移。")
-                if !store.official { Text("如需使用 AI，请在对话页顶部选择自定义模型，填写自己的 API 地址、模型名和 Key。") }
+                if !store.official { Text("如需使用识图与对话 AI，请在「设置 → AI 模型」添加自定义 API 接口。") }
             }
                 .listRowBackground(Color.card)
         }

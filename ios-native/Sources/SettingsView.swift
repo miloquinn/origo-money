@@ -94,10 +94,8 @@ struct SettingsView: View {
                     NavigationLink(value: SettingsPage.look) {
                         SettingRow("外观与图标", icon: "circle.lefthalf.filled", value: appearances[min(max(appearance, 0), 2)])
                     }
-                    if store.origoAccount {
-                        NavigationLink(value: SettingsPage.ai) {
-                            SettingRow("元知 AI", icon: "bubble.left.and.text.bubble.right", value: "可直接使用")
-                        }
+                    NavigationLink(value: SettingsPage.ai) {
+                        SettingRow("AI 模型", icon: "sparkles", value: store.aiSettings().overviewSummary(origoAccount: store.origoAccount))
                     }
                     NavigationLink(value: SettingsPage.server) {
                         SettingRow("服务器", icon: "server.rack", value: store.official ? "官方" : "自建")
@@ -121,7 +119,7 @@ struct SettingsView: View {
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
                 case .look: LookView()
-                case .ai: AIView()
+                case .ai: AISettingsView()
                 case .mcp: MCPView()
                 case .shortcut: ShortcutView()
                 case .server: ServerView()
