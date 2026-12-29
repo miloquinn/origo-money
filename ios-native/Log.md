@@ -32,3 +32,4 @@
 
 - `1.11.0 (29)`：全面切换纯视觉 AI 识图记账与高自由度模型设置（合并/分开模式、元知 AI 实时额度与选模、无限自定义接口、拖拽排序与自动回退），系统快捷指令精简为 3 步免配对免密钥；已上传 TestFlight（`ebb85be2-bcbf-41ad-a185-1409939c3c96`）。
 - `1.11.0 (30)`（仅升构建号）：将截屏与对话发图压缩收紧至 `1024px / 450 KB` 加速上传；`ChatDraft` 兼容 JSON 数字/负号/货币符号金额与空字段；`API.swift` 与 `ServiceURL` 细化超时、离线、断连报错并透传取消。归档 `out/tf1110-b30/Money.xcarchive` 并上传 TestFlight（`8a0a8d4d-3f03-4a66-9423-64e97b1643be`），内部测试即时可装，公开测试沿用 `https://testflight.apple.com/join/MpqARqSV`。未连接真机实测本轮截屏回流。
+- `1.11.0 (31)`：重做 `QuickCaptureSheet.swift` 为苹果原生紧凑半屏弹窗（`presentationDetents` 316pt / medium / large + 拖拽条），移除双层套娃边框与冗余文案，改用大衬线金额与精简操作栏；修复带秒日期截尾；iOS 测试机原地覆盖安装并拉起运行。

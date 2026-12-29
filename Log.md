@@ -1,5 +1,13 @@
 # 开发记录
 
+## 2026-12-29 · iOS 1.11.0（31）重做快记识图半屏 UI 与服务端 503 自动回退
+
+- 原因：原 iOS `QuickCaptureSheet` 默认全屏弹出留白过大且嵌套双层卡片，文案冗余；服务端调用元知 AI 建流前遇 `503` 未自动回退下一模型。
+- 改动：
+  - `ios-native/Sources/QuickCaptureSheet.swift`（`1.11.0 (31)`）：改用紧凑半屏弹窗（`presentationDetents` 自适应 316pt / medium / large + 拖拽条），去除套娃边框与冗余提示，以大衬线金额与商户作为主焦点、右上角小缩略图点缀，并修复带秒日期时间截取。
+  - 服务端元知 AI 链路补齐 503 错误映射与建流前自动回退（详情与运维成本表记录见私有运维仓日志）。
+- 验证：69 项 `origo_chat` / `primary` 回归与 Ruff 通过；公网 HTTPS 端到端实测合成收据识图 200 通过且无生产流水写入；iOS `1.11.0 (31)` 签名、无凭据包检及测试机原地覆盖安装并拉起通过。
+
 ## 2026-12-29 · 发布 GitHub Release v1.11.0 并补充 README 下载入口
 
 - 原因：Android 1.11.0 (23) 正式 APK 已上传至 GitHub Releases，需同步把直接下载与 Release 校验链接补到项目 README 与 Android 说明页。

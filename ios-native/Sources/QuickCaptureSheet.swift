@@ -6,7 +6,7 @@ struct QuickCaptureImage: Identifiable {
     let thumb: UIImage?
 }
 
-/// 收到快捷指令截屏或相册测试图片后，按用户配置的 AI 识图模型排序（含自动回退）直接视觉识别，展示清晰结果并支持一键修改。
+/// 收到快捷指令截屏或相册图片后，以原生半屏形式展示纯视觉 AI 识图进度与结果。
 struct QuickCaptureSheet: View {
     let capture: QuickCaptureImage
     @Environment(Store.self) private var store
@@ -20,301 +20,347 @@ struct QuickCaptureSheet: View {
         case failed(String)
     }
 
+    private static let compactDetent = PresentationDetent.height(316)
+
     @State private var phase: Phase = .analyzing(modelName: "")
+    @State private var detent: PresentationDetent = compactDetent
     @State private var savingDraftID: String?
     @State private var savedDraftIDs = Set<String>()
     @State private var actionError: String?
     @State private var showModelSettings = false
-    @State private var visionSummary = ""
     @State private var runID = UUID()
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            topBar
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    headerPreview
-
                     switch phase {
                     case .analyzing(let modelName):
-                        analyzingCard(modelName)
+                        analyzingBody(modelName)
                     case let .recorded(entry, result):
-                        recordedCard(entry: entry, result: result)
+                        recordedBody(entry: entry, result: result)
                     case let .duplicate(existing, confirmation, draft, result):
-                        duplicateCard(existing: existing, confirmation: confirmation, draft: draft, result: result)
+                        duplicateBody(existing: existing, confirmation: confirmation, draft: draft, result: result)
                     case .review(let result):
-                        reviewCard(result)
+                        reviewBody(result)
                     case .failed(let message):
-                        failedCard(message)
+                        failedBody(message)
                     }
 
                     if let actionError {
-                        Label(actionError, systemImage: "exclamationmark.circle")
+                        Text(actionError)
                             .font(.footnote)
                             .foregroundStyle(Color.danger)
-                            .padding(.horizontal, 4)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 22)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
             }
-            .background(Color.page.ignoresSafeArea())
-            .navigationTitle("AI 识图记账")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("模型", systemImage: "sparkles") { showModelSettings = true }
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .background(Color.page)
         .tint(.clay)
-        .onAppear { visionSummary = store.aiSettings().summary(for: .vision, origoAccount: store.origoAccount) }
+        .presentationDetents([Self.compactDetent, .medium, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(32)
+        .presentationBackground(Color.page)
         .task(id: "\(capture.id)-\(runID)") { await runRecognition() }
         .sheet(isPresented: $showModelSettings) {
             NavigationStack {
-                AISettingsView(presentedInSheet: true) {
-                    visionSummary = store.aiSettings().summary(for: .vision, origoAccount: store.origoAccount)
-                }
+                AISettingsView(presentedInSheet: true)
             }
             .tint(.clay)
         }
     }
 
-    private var headerPreview: some View {
-        HStack(spacing: 14) {
-            if let thumb = capture.thumb {
-                Image(uiImage: thumb)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 58, height: 78)
-                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
-                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5) }
+    // MARK: 极简顶栏
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            statusHeader
+            Spacer(minLength: 8)
+            Button {
+                showModelSettings = true
+            } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.quiet)
+                    .frame(width: 32, height: 32)
+                    .background(Color.track, in: Circle())
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("记入「\(store.latest(.personal).name)」")
-                    .font(.subheadline.weight(.medium))
+            .accessibilityLabel("AI 模型设置")
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.quiet)
+                    .frame(width: 32, height: 32)
+                    .background(Color.track, in: Circle())
+            }
+            .accessibilityLabel("关闭")
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 20)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var statusHeader: some View {
+        switch phase {
+        case .analyzing:
+            Text("记一笔")
+                .font(.headline)
+                .foregroundStyle(Color.ink)
+        case .recorded:
+            Label("已记入\(store.latest(.personal).name)", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.clayText)
+        case .duplicate:
+            Label("已有相近流水", systemImage: "doc.on.doc")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.warnInk)
+        case .review(let result):
+            switch result.status {
+            case .pending:
+                Label("待支付，未入账", systemImage: "clock")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.warnInk)
+            case .refund:
+                Label("退款记录，请核对", systemImage: "arrow.uturn.backward")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.warnInk)
+            case .invalid:
+                Text("未识别到交易")
+                    .font(.headline)
+                    .foregroundStyle(Color.quiet)
+            case .paid, .review:
+                Text("核对并记账")
+                    .font(.headline)
                     .foregroundStyle(Color.ink)
-                Text("识图链路：\(visionSummary.isEmpty ? store.aiSettings().summary(for: .vision, origoAccount: store.origoAccount) : visionSummary)")
+            }
+        case .failed:
+            Label("识别未完成", systemImage: "exclamationmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.danger)
+        }
+    }
+
+    // MARK: 缩略图
+
+    @ViewBuilder
+    private func receiptThumb(width: CGFloat = 48, height: CGFloat = 64) -> some View {
+        if let thumb = capture.thumb {
+            Image(uiImage: thumb)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.hairline, lineWidth: 0.5)
+                }
+        }
+    }
+
+    // MARK: 各状态内容（无嵌套大框、清晰留白层级）
+
+    private func analyzingBody(_ modelName: String) -> some View {
+        HStack(spacing: 16) {
+            receiptThumb(width: 54, height: 72)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在识图…")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.ink)
+                }
+                Text(modelName.isEmpty ? store.aiSettings().summary(for: .vision, origoAccount: store.origoAccount) : modelName)
                     .font(.footnote)
                     .foregroundStyle(Color.quiet)
-                    .lineLimit(2)
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5) }
+        .padding(.vertical, 12)
     }
 
-    private func analyzingCard(_ modelName: String) -> some View {
-        HStack(spacing: 12) {
-            ProgressView()
-            VStack(alignment: .leading, spacing: 3) {
-                Text(modelName.isEmpty ? "正在准备 AI 识图…" : "正在用 \(modelName) 识别截图…")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Color.ink)
-                Text("直接视觉识别，额度不足或异常时自动切换兜底模型。")
-                    .font(.footnote)
-                    .foregroundStyle(Color.quiet)
+    private func recordedBody(entry: Entry, result: VisionCaptureResult) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(entry.fields.signed)
+                        .font(.system(size: 34, weight: .semibold, design: .serif))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.ink)
+                    Text(verbatim: entry.merchant)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.ink)
+                        .lineLimit(2)
+                    Text([entry.category, entry.clock, result.usedModel].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.footnote)
+                        .foregroundStyle(Color.quiet)
+                        .lineLimit(1)
+                    if !entry.note.isEmpty {
+                        Text(verbatim: entry.note)
+                            .font(.footnote)
+                            .foregroundStyle(Color.quiet)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 8)
+                receiptThumb()
             }
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
 
-    private func modelBadge(_ result: VisionCaptureResult) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles").font(.caption2)
-                Text("识别模型：\(result.usedModel)")
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Color.quiet)
             if let note = result.fallbackNote {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(Color.warnInk)
             }
-        }
-    }
 
-    private func recordedCard(entry: Entry, result: VisionCaptureResult) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("已自动记入个人账本", systemImage: "checkmark.circle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.clayText)
-
-            HStack(alignment: .firstTextBaseline) {
-                Text(entry.fields.signed)
-                    .font(.system(.title, design: .serif, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.ink)
-                Spacer(minLength: 8)
-                Text("\(entry.category) · \(entry.clock)")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.quiet)
-            }
-
-            Text(verbatim: entry.merchant)
-                .font(.body.weight(.medium))
-                .foregroundStyle(Color.ink)
-
-            if !entry.note.isEmpty {
-                Text(verbatim: entry.note)
-                    .font(.footnote)
-                    .foregroundStyle(Color.quiet)
-            }
-
-            modelBadge(result)
-
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     store.postCaptureAction = .editEntry(entry.id)
                     dismiss()
                 } label: {
-                    Label("手动修改", systemImage: "square.and.pencil")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                    Text("修改")
+                        .fontWeight(.medium)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
 
                 Button {
                     dismiss()
                 } label: {
                     Text("完成")
-                        .fontWeight(.medium)
-                        .frame(minWidth: 76, minHeight: 40)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
         }
-        .padding(18)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5) }
     }
 
-    private func duplicateCard(existing: Entry, confirmation: String, draft: ChatDraft, result: VisionCaptureResult) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("1 分钟内已有同额流水，未重复记入", systemImage: "doc.on.doc.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.warnInk)
-
-            Text("已有记录：\(existing.merchant) · \(existing.fields.signed)（\(existing.clock)）")
-                .font(.subheadline)
-                .foregroundStyle(Color.ink)
-
-            modelBadge(result)
+    private func duplicateBody(existing: Entry, confirmation: String, draft: ChatDraft, result: VisionCaptureResult) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(existing.fields.signed)
+                        .font(.system(size: 30, weight: .semibold, design: .serif))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.ink)
+                    Text("1 分钟内已记过：\(existing.merchant)（\(existing.clock)）")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.quiet)
+                }
+                Spacer(minLength: 8)
+                receiptThumb()
+            }
 
             HStack(spacing: 10) {
                 Button {
                     store.postCaptureAction = .editEntry(existing.id)
                     dismiss()
                 } label: {
-                    Text("修改原笔").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 38)
+                    Text("修改原笔")
+                        .fontWeight(.medium)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
 
                 Button {
                     Task { await commitDraft(draft, result: result, confirmedDuplicate: confirmation) }
                 } label: {
-                    Text("仍另记一笔").frame(maxWidth: .infinity, minHeight: 38)
+                    Text("仍另记一笔")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .disabled(savingDraftID != nil)
             }
+
             if result.drafts.count > 1 {
                 Button("返回继续核对其他笔") {
                     phase = .review(result: result)
                 }
-                .font(.subheadline)
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(Color.clayText)
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .frame(maxWidth: .infinity)
             }
         }
-        .padding(18)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func reviewCard(_ result: VisionCaptureResult) -> some View {
-        let title: String
-        let icon: String
-        let accent: Color
-        switch result.status {
-        case .pending:
-            title = "待支付订单，未自动入账"
-            icon = "clock.badge.exclamationmark"
-            accent = .warnInk
-        case .refund:
-            title = "识别到退款记录，请核对"
-            icon = "arrow.uturn.backward.circle"
-            accent = .warnInk
-        case .invalid:
-            title = "未识别为有效付款"
-            icon = "xmark.circle"
-            accent = .quiet
-        case .paid, .review:
-            title = result.drafts.isEmpty ? "请核对截图内容" : "识别完成，请确认后记账"
-            icon = "checkmark.seal"
-            accent = .clayText
-        }
-
-        return VStack(alignment: .leading, spacing: 14) {
-            Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(accent)
-
-            if !result.summary.isEmpty {
-                Text(verbatim: result.summary)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.ink)
+    private func reviewBody(_ result: VisionCaptureResult) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !result.summary.isEmpty {
+                        Text(verbatim: result.summary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.ink)
+                    }
+                    Text(result.usedModel)
+                        .font(.caption)
+                        .foregroundStyle(Color.quiet)
+                    if let note = result.fallbackNote {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(Color.warnInk)
+                    }
+                }
+                Spacer(minLength: 8)
+                receiptThumb(width: 44, height: 58)
             }
-
-            modelBadge(result)
 
             ForEach(result.drafts) { draft in
-                draftRow(draft, result: result)
+                draftItem(draft, result: result)
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 16) {
                 Button {
                     handoffToChat(hint: result.summary.isEmpty ? "请帮我核对这张截图里的账目" : result.summary)
                 } label: {
-                    Label("转到对话核对", systemImage: "bubble.left.and.text.bubble.right")
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                    Label("转对话", systemImage: "bubble.left")
+                        .font(.footnote.weight(.medium))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.clayText)
 
                 Button {
                     runID = UUID()
                 } label: {
                     Label("重新识别", systemImage: "arrow.clockwise")
-                        .frame(minHeight: 38)
+                        .font(.footnote.weight(.medium))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.quiet)
+
+                Spacer()
             }
+            .padding(.top, 2)
         }
-        .padding(18)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5) }
     }
 
-    private func draftRow(_ draft: ChatDraft, result: VisionCaptureResult) -> some View {
+    private func draftItem(_ draft: ChatDraft, result: VisionCaptureResult) -> some View {
         let saved = savedDraftIDs.contains(draft.id)
         let busy = savingDraftID == draft.id
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(Money.parse(draft.amount).map(Money.full) ?? draft.amount)
-                    .font(.system(.title3, design: .serif, weight: .semibold))
+                    .font(.system(size: 26, weight: .semibold, design: .serif))
                     .monospacedDigit()
                     .foregroundStyle(Color.ink)
                 Spacer(minLength: 8)
-                Text("\(draft.category) · \(draft.date)")
-                    .font(.caption)
+                Text("\(draft.category) · \(shortTime(draft.date))")
+                    .font(.footnote)
                     .foregroundStyle(Color.quiet)
             }
             Text(verbatim: draft.merchant)
@@ -324,73 +370,92 @@ struct QuickCaptureSheet: View {
                 Text(verbatim: draft.note)
                     .font(.footnote)
                     .foregroundStyle(Color.quiet)
+                    .lineLimit(2)
             }
-            HStack(spacing: 10) {
-                if saved {
-                    Label("已记入", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.clayText)
-                } else {
+            if saved {
+                Label("已记入", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.clayText)
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        openDraftInEditor(draft)
+                    } label: {
+                        Text("编辑")
+                            .fontWeight(.medium)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .disabled(savingDraftID != nil)
+
                     Button {
                         Task { await commitDraft(draft, result: result) }
                     } label: {
                         HStack(spacing: 6) {
                             if busy { ProgressView().controlSize(.small) }
-                            Text(result.status == .pending ? "仍要记入" : "确认记入")
+                            Text(result.status == .pending ? "确认已付" : "记一笔")
                                 .fontWeight(.semibold)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                     }
-                    .buttonStyle(.glassProminent)
-                    .disabled(savingDraftID != nil)
-
-                    Button {
-                        openDraftInEditor(draft)
-                    } label: {
-                        Text("修改后保存")
-                            .frame(minHeight: 36)
-                    }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .disabled(savingDraftID != nil)
                 }
             }
         }
-        .padding(14)
-        .background(Color.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.hairline, lineWidth: 0.5)
+        }
     }
 
-    private func failedCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("识图未完成", systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.danger)
-            Text(verbatim: message)
-                .font(.subheadline)
-                .foregroundStyle(Color.ink)
+    private func failedBody(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
+                receiptThumb(width: 48, height: 64)
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+
             HStack(spacing: 10) {
                 Button {
                     showModelSettings = true
                 } label: {
-                    Label("检查 AI 模型设置", systemImage: "sparkles")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                    Text("模型设置")
+                        .fontWeight(.medium)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
 
-                Button("重试") { runID = UUID() }
-                    .buttonStyle(.bordered)
+                Button {
+                    runID = UUID()
+                } label: {
+                    Text("重试")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
+
             Button {
                 handoffToChat(hint: "请帮我识别这张付款截图")
             } label: {
-                Text("带图转到对话页")
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                Text("带图转到对话")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.clayText)
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.clayText)
         }
-        .padding(18)
-        .background(Color.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     // MARK: 执行逻辑
@@ -398,6 +463,7 @@ struct QuickCaptureSheet: View {
     private func runRecognition() async {
         actionError = nil
         phase = .analyzing(modelName: "")
+        detent = Self.compactDetent
         do {
             let result = try await store.recognizeScreenshotWithAI(jpeg: capture.jpeg, bookKind: .personal) { modelName in
                 phase = .analyzing(modelName: modelName)
@@ -411,11 +477,13 @@ struct QuickCaptureSheet: View {
                 await commitDraft(draft, result: result, isAuto: true)
             } else {
                 phase = .review(result: result)
+                detent = result.drafts.count > 1 ? .large : .medium
             }
         } catch is CancellationError {
             return
         } catch {
-            phase = .failed((error as? APIError)?.message ?? "识图失败，请检查 AI 模型配置后重试。")
+            phase = .failed((error as? APIError)?.message ?? "识图失败，请检查模型设置后重试。")
+            detent = Self.compactDetent
         }
     }
 
@@ -452,7 +520,12 @@ struct QuickCaptureSheet: View {
         isAuto: Bool = false
     ) async {
         guard let item = fields(from: draft) else {
-            if isAuto { phase = .review(result: result) } else { actionError = "草稿金额或类型无效，请点「修改后保存」。" }
+            if isAuto {
+                phase = .review(result: result)
+                detent = .medium
+            } else {
+                actionError = "草稿金额或类型无效，请点「编辑」。"
+            }
             return
         }
         let ticket = store.session
@@ -471,6 +544,7 @@ struct QuickCaptureSheet: View {
             }
             if isAuto || result.drafts.count == 1 {
                 phase = .recorded(entry: entry, result: result)
+                detent = Self.compactDetent
             } else {
                 phase = .review(result: result)
                 store.toast = "已记 \(entry.fields.signed)"
@@ -484,9 +558,11 @@ struct QuickCaptureSheet: View {
             }
             if let dup = err.duplicate {
                 phase = .duplicate(existing: dup.duplicate, confirmation: dup.confirmation, draft: draft, result: result)
+                detent = Self.compactDetent
             } else if isAuto {
                 actionError = err.message
                 phase = .review(result: result)
+                detent = .medium
             } else {
                 actionError = err.message
             }
@@ -496,10 +572,17 @@ struct QuickCaptureSheet: View {
             if isAuto {
                 actionError = msg
                 phase = .review(result: result)
+                detent = .medium
             } else {
                 actionError = msg
             }
         }
+    }
+
+    private func shortTime(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count >= 16 { return String(s.dropFirst(11).prefix(5)) }
+        return String(s.suffix(5))
     }
 
     private func openDraftInEditor(_ draft: ChatDraft) {
