@@ -2,7 +2,7 @@
 
 用手机随手记，用浏览器核对同一本账。Jetpack Compose 原生客户端，支持 Android 8 及以上。可以登录官方服务，也能直连自己的服务器。
 
-[部署服务端和网页](../SelfHost.md) · [第一次记账](../docs/guide.md) · [iOS 版](../ios-native/README.md)
+[下载 1.11.0 安装包 (APK)](https://github.com/miloquinn/origo-money/releases/download/v1.11.0/origo-money-android-1.11.0.apk) · [GitHub Releases](https://github.com/miloquinn/origo-money/releases/tag/v1.11.0) · [部署服务端和网页](../SelfHost.md) · [第一次记账](../docs/guide.md) · [iOS 版](../ios-native/README.md)
 
 | 月度总览 | 深色明细 | 对话记账 |
 | --- | --- | --- |

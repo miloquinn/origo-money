@@ -37,7 +37,7 @@ docker compose up -d --build --wait
 | | 安装 | 源码 |
 | --- | --- | --- |
 | iPhone，iOS 26 及以上 | [通过 TestFlight 参与测试](https://testflight.apple.com/join/MpqARqSV) | [ios-native](ios-native/README.md) |
-| Android 8 及以上 | 目前需从源码构建 | [android-native](android-native/README.md) |
+| Android 8 及以上 | [下载 1.11.0 安装包 (APK)](https://github.com/miloquinn/origo-money/releases/download/v1.11.0/origo-money-android-1.11.0.apk) · [Release 说明与校验](https://github.com/miloquinn/origo-money/releases/tag/v1.11.0) | [android-native](android-native/README.md) |
 
 ## 选服务器，也选谁来处理对话
 

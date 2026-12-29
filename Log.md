@@ -1,5 +1,11 @@
 # 开发记录
 
+## 2026-12-29 · 发布 GitHub Release v1.11.0 并补充 README 下载入口
+
+- 原因：Android 1.11.0 (23) 正式 APK 已上传至 GitHub Releases，需同步把直接下载与 Release 校验链接补到项目 README 与 Android 说明页。
+- 改动：更新 `README.md` 与 `android-native/README.md`，将 Android 安装入口由「目前需从源码构建」替换为 `v1.11.0` APK 下载与 Release 校验说明链接。
+- 验证：已核实 GitHub Release `v1.11.0` 资产与链接可访问（APK 2.2 MB，SHA-256 与校验文件一致）。
+
 ## 2026-12-29 · Android 1.11.0（22 → 23）纯视觉 AI 识图、高自由度模型设置与全端 UI 统一
 
 - 原因：旧版 Android 依赖 ML Kit 本地中文 OCR 与硬编码正则（`PaymentParser` / `NotificationParser`），泛化能力差且包体偏大；模型配置仅支持单一自定义连接；同时设置二级页与年账单/统计页沿用旧静态顶栏与滚动外底栏裁切，与总览/明细的悬浮渐进模糊顶栏和边到边滚穿玻璃底栏不统一。
