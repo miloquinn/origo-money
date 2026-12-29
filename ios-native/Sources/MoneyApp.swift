@@ -1,5 +1,41 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
+
+private final class CaptureNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = CaptureNotificationDelegate()
+    @MainActor private var pendingURL: URL?
+    @MainActor var onOpenURL: (@MainActor (URL) -> Void)? {
+        didSet {
+            if let handler = onOpenURL, let url = pendingURL {
+                pendingURL = nil
+                handler(url)
+            }
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard let raw = response.notification.request.content.userInfo["url"] as? String,
+              let url = URL(string: raw) else { return }
+        await MainActor.run {
+            if let handler = self.onOpenURL {
+                handler(url)
+            } else {
+                self.pendingURL = url
+            }
+        }
+    }
+}
 
 @main
 struct MoneyApp: App {
@@ -9,6 +45,7 @@ struct MoneyApp: App {
 
     init() {
         PaymentIsland.start()
+        UNUserNotificationCenter.current().delegate = CaptureNotificationDelegate.shared
     }
 
     var body: some Scene {
@@ -17,7 +54,12 @@ struct MoneyApp: App {
                 .environment(store)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
                 .preferredColorScheme([nil, .light, .dark][min(max(appearance, 0), 2)])
-                .task { await store.boot() }
+                .task {
+                    CaptureNotificationDelegate.shared.onOpenURL = { [store] url in
+                        Task { await store.handleQuickLink(url) }
+                    }
+                    await store.boot()
+                }
                 .onChange(of: scene) { if scene == .active { Task { await store.wake() } } }
                 .onOpenURL { url in
                     if url.scheme == "jiyuan-money" {
@@ -80,9 +122,22 @@ struct MainView: View {
         .sheet(item: $store.editor, onDismiss: {
             store.deliverQueuedVisionCapture()
         }) { EditorView(model: $0) }
-        .sheet(item: $store.pendingVisionCapture, onDismiss: {
-            Task { await store.runPostCaptureAction() }
-        }) { QuickCaptureSheet(capture: $0).id($0.id) }
+        .sheet(isPresented: $store.showAISettingsFromLink) {
+            NavigationStack { AISettingsView(presentedInSheet: true) }.tint(.clay)
+        }
+        .overlay {
+            if let capture = store.pendingVisionCapture {
+                QuickCaptureOverlay(capture: capture) {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        store.pendingVisionCapture = nil
+                    }
+                    Task { await store.runPostCaptureAction() }
+                }
+                .id(capture.id)
+                .zIndex(50)
+            }
+        }
+        .animation(.snappy(duration: 0.24), value: store.pendingVisionCapture?.id)
         .overlay(alignment: .bottom) { ToastView() }
         .sensoryFeedback(.selection, trigger: store.month)
     }

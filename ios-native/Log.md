@@ -32,4 +32,5 @@
 
 - `1.11.0 (29)`：全面切换纯视觉 AI 识图记账与高自由度模型设置（合并/分开模式、元知 AI 实时额度与选模、无限自定义接口、拖拽排序与自动回退），系统快捷指令精简为 3 步免配对免密钥；已上传 TestFlight（`ebb85be2-bcbf-41ad-a185-1409939c3c96`）。
 - `1.11.0 (30)`（仅升构建号）：将截屏与对话发图压缩收紧至 `1024px / 450 KB` 加速上传；`ChatDraft` 兼容 JSON 数字/负号/货币符号金额与空字段；`API.swift` 与 `ServiceURL` 细化超时、离线、断连报错并透传取消。归档 `out/tf1110-b30/Money.xcarchive` 并上传 TestFlight（`8a0a8d4d-3f03-4a66-9423-64e97b1643be`），内部测试即时可装，公开测试沿用 `https://testflight.apple.com/join/MpqARqSV`。未连接真机实测本轮截屏回流。
-- `1.11.0 (31)`：重做 `QuickCaptureSheet.swift` 为苹果原生紧凑半屏弹窗（`presentationDetents` 316pt / medium / large + 拖拽条），移除双层套娃边框与冗余文案，改用大衬线金额与精简操作栏；修复带秒日期截尾；iOS 测试机原地覆盖安装并拉起运行。
+- `1.11.0 (31)`：重做 `QuickCaptureSheet.swift` 为苹果原生紧凑半屏弹窗（`presentationDetents` 316pt / medium / large + 拖拽条），移除双层套娃边框与冗余文案，改用大衬线金额与精简操作栏；修复带秒日期截尾；iOS 测试机原地覆盖安装并拉起运行；已归档并上传 TestFlight。
+- `1.11.0 (32)`（方案 C 全面升级）：将快捷指令精简为 2 步后台 `LiveActivityIntent`（`QuickCaptureIntent`，全程不切出支付 App），接入灵动岛自动展开展示金额/商户/分类/真实模型名并支持岛内一键「撤回 / 仍记一笔 / 确认记账」与点击直达编辑页；App 内改用自适应高度的液态玻璃浮卡（整张结果卡可点进编辑）；`VisionImageCoder` 压紧至 `768px / 280 KB`（含 `512px` 兜底）；新增 `CaptureCache` 硬上限 ≤10 条 / ≤1.5 MB / 24h 并严禁 `invalid` 页面落盘；入账与进编辑改零阻塞内存刷新；独立复审修复跨账号隔离、锁屏脱敏、Watchdog 后台定时、409 精确时间与锁屏鉴权等 17 项问题；随后移除 `quick_template.py` 末尾多余的 `is.workflow.actions.nothing`（「无」块）、为 4 个 `LiveActivityIntent` 显式补齐 `supportedModes = .background`、更新交付单测并干净重装测试机触发 `linkd` 重新索引。签名包检通过。

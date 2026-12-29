@@ -11,6 +11,7 @@
 		257561FF6A347ACD36F534D7 /* PaymentWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 975587DC73BC37BC4612A5C3 /* PaymentWidget.swift */; };
 		4B0BD2E58B3516B37A0902C4 /* Stats.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096567A942A3EC3B4B271138 /* Stats.swift */; };
 		4B9033E7745CDE7C3F895E2B /* Year.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BC9EE0C0C5D57A9288613C2 /* Year.swift */; };
+		51AC63CD017500339DFEA778 /* QuickCaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44E26B8629172F5EF980B824 /* QuickCaptureIntents.swift */; };
 		52858F48E8B9514176F9D8D7 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FFB50DF646B5A0B327CAA4E /* ChatView.swift */; };
 		5B5D1B6B2207FDB66B35E01F /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF76DA1BFB8D3FFAAF3C505A /* AccountView.swift */; };
 		5F4FFEB44294340071DD0751 /* CategoryPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA49B11C324FD9C0A482A55B /* CategoryPicker.swift */; };
@@ -28,9 +29,12 @@
 		AF751D1942115005006665CC /* LedgerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC6C1A94094EB50FB0B2C85 /* LedgerView.swift */; };
 		B417B7A791556F1A83FAD4E3 /* PaymentActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20357C8E6690D20548013681 /* PaymentActivity.swift */; };
 		B7338C456A14AAF496E98712 /* MoneyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */; };
+		BFA576A9EEF6BEB864B2C952 /* QuickCaptureIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44E26B8629172F5EF980B824 /* QuickCaptureIntents.swift */; };
 		C65A3AFA46F5B1FA2CB2D9CF /* EditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175008897BA5599B7E30B9D1 /* EditorView.swift */; };
 		C8D9D46D11D7B4385FFC94BC /* QuickPayment.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD157D3B6CA16B14E58AEF0A /* QuickPayment.swift */; };
 		CCF22694AC3241DD9697F56F /* Ledger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68AC906FA36BF5DA9C758F1 /* Ledger.swift */; };
+		CD2CD016FF78AA8DCBA394C7 /* QuickCaptureRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AF0D3F1953DC2545E7DAC80 /* QuickCaptureRunner.swift */; };
+		D3FC23484E4CFF3103572036 /* CaptureCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F64B598263867A6F1C213340 /* CaptureCache.swift */; };
 		D69F275A5E133D2A4CEA275D /* AISettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847F3C0CC5723C70404214E8 /* AISettingsView.swift */; };
 		DE5BAADE8E83E16D57C59A86 /* AppIconHanzi.icon in Resources */ = {isa = PBXBuildFile; fileRef = 780A0249B034876A236B0E6A /* AppIconHanzi.icon */; };
 		E7A3772BA0885C67BC91C76B /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = BF9F425F9AC95DB5970F8771 /* AppIcon.icon */; };
@@ -73,7 +77,9 @@
 		27C7BF6A20D92DCDCD7FA1CD /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		332DFCF0F898BB1CF9EBBBE1 /* AutomationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationView.swift; sourceTree = "<group>"; };
 		345EC4D445E39FDBB91C4EE2 /* Money.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Money.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		44E26B8629172F5EF980B824 /* QuickCaptureIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureIntents.swift; sourceTree = "<group>"; };
 		4F85482A631DF7C5E84B888F /* ServiceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceView.swift; sourceTree = "<group>"; };
+		5AF0D3F1953DC2545E7DAC80 /* QuickCaptureRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureRunner.swift; sourceTree = "<group>"; };
 		66B9F9335F6BE5F7E1829525 /* Receivable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Receivable.swift; sourceTree = "<group>"; };
 		6FFB50DF646B5A0B327CAA4E /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		716114C094562A0741AD0DC9 /* IconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconPicker.swift; sourceTree = "<group>"; };
@@ -95,6 +101,7 @@
 		DD157D3B6CA16B14E58AEF0A /* QuickPayment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPayment.swift; sourceTree = "<group>"; };
 		F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoneyApp.swift; sourceTree = "<group>"; };
 		F495E757C1F73D3B1E3A650A /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
+		F64B598263867A6F1C213340 /* CaptureCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureCache.swift; sourceTree = "<group>"; };
 		FF76DA1BFB8D3FFAAF3C505A /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -106,6 +113,7 @@
 				847F3C0CC5723C70404214E8 /* AISettingsView.swift */,
 				0BB3DB587E29058352FE2560 /* API.swift */,
 				332DFCF0F898BB1CF9EBBBE1 /* AutomationView.swift */,
+				F64B598263867A6F1C213340 /* CaptureCache.swift */,
 				9F5C8387942A309F3BE69326 /* CategoryIcons.swift */,
 				AA49B11C324FD9C0A482A55B /* CategoryPicker.swift */,
 				6FFB50DF646B5A0B327CAA4E /* ChatView.swift */,
@@ -116,6 +124,7 @@
 				7BC6C1A94094EB50FB0B2C85 /* LedgerView.swift */,
 				F0B9E5EC451C1052D11D8EA1 /* MoneyApp.swift */,
 				F495E757C1F73D3B1E3A650A /* OverviewView.swift */,
+				5AF0D3F1953DC2545E7DAC80 /* QuickCaptureRunner.swift */,
 				CFB4A1FAFD59641A1822CE81 /* QuickCaptureSheet.swift */,
 				DD157D3B6CA16B14E58AEF0A /* QuickPayment.swift */,
 				66B9F9335F6BE5F7E1829525 /* Receivable.swift */,
@@ -134,6 +143,7 @@
 			isa = PBXGroup;
 			children = (
 				20357C8E6690D20548013681 /* PaymentActivity.swift */,
+				44E26B8629172F5EF980B824 /* QuickCaptureIntents.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -282,6 +292,7 @@
 			files = (
 				B417B7A791556F1A83FAD4E3 /* PaymentActivity.swift in Sources */,
 				257561FF6A347ACD36F534D7 /* PaymentWidget.swift in Sources */,
+				51AC63CD017500339DFEA778 /* QuickCaptureIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -293,6 +304,7 @@
 				A8A9792E402C42C804633F22 /* API.swift in Sources */,
 				5B5D1B6B2207FDB66B35E01F /* AccountView.swift in Sources */,
 				F455A1A7D04CEEECAA2955EC /* AutomationView.swift in Sources */,
+				D3FC23484E4CFF3103572036 /* CaptureCache.swift in Sources */,
 				F0BFF19B80B18F64D0696D65 /* CategoryIcons.swift in Sources */,
 				5F4FFEB44294340071DD0751 /* CategoryPicker.swift in Sources */,
 				52858F48E8B9514176F9D8D7 /* ChatView.swift in Sources */,
@@ -304,6 +316,8 @@
 				B7338C456A14AAF496E98712 /* MoneyApp.swift in Sources */,
 				FCAC92E79FC862986850D2B8 /* OverviewView.swift in Sources */,
 				20A80687BC62ED7D0BE7EF74 /* PaymentActivity.swift in Sources */,
+				BFA576A9EEF6BEB864B2C952 /* QuickCaptureIntents.swift in Sources */,
+				CD2CD016FF78AA8DCBA394C7 /* QuickCaptureRunner.swift in Sources */,
 				A463D8C179692BE29C43C1F2 /* QuickCaptureSheet.swift in Sources */,
 				C8D9D46D11D7B4385FFC94BC /* QuickPayment.swift in Sources */,
 				5F92A9FF15B608E13D715D08 /* Receivable.swift in Sources */,
@@ -362,7 +376,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -442,7 +456,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -487,6 +501,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = xin.origo.money.debug.island;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MONEY_EXTENSION";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -504,6 +519,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = xin.origo.money.island;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MONEY_EXTENSION";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;

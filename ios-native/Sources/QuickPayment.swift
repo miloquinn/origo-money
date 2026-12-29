@@ -22,16 +22,32 @@ enum ShortcutSync {
     static func clear() { UserDefaults.standard.removeObject(forKey: key) }
 }
 
-/// Deep links into Money for quick vision capture and legacy live-activity edit taps.
+/// Deep links into Money for quick vision capture, Dynamic Island edits, and legacy live-activity taps.
 enum QuickPaymentLink: Equatable {
     case capture
     case paired
+    case open
+    case aiSettings
+    case editLocal(id: Int)
+    case captureResult(id: String)
     case edit(route: String, id: Int)
 
     init?(_ url: URL) {
-        if url.absoluteString == "jiyuan-money://capture" { self = .capture; return }
-        if url.absoluteString == "jiyuan-money://paired" { self = .paired; return }
-        guard let match = url.absoluteString.wholeMatch(of: #/jiyuan-money:\/\/entry\/([a-f0-9]{32})\/([1-9][0-9]{0,18})/#),
+        let raw = url.absoluteString
+        if raw == "jiyuan-money://capture" { self = .capture; return }
+        if raw == "jiyuan-money://paired" { self = .paired; return }
+        if raw == "jiyuan-money://open" { self = .open; return }
+        if raw == "jiyuan-money://ai-settings" { self = .aiSettings; return }
+        if let m = raw.wholeMatch(of: #/jiyuan-money:\/\/edit\/([1-9][0-9]{0,18})/#),
+           let id = Int(m.1) {
+            self = .editLocal(id: id)
+            return
+        }
+        if let m = raw.wholeMatch(of: #/jiyuan-money:\/\/capture-result\/([A-Za-z0-9-]{1,64})/#) {
+            self = .captureResult(id: String(m.1))
+            return
+        }
+        guard let match = raw.wholeMatch(of: #/jiyuan-money:\/\/entry\/([a-f0-9]{32})\/([1-9][0-9]{0,18})/#),
               let id = Int(match.2) else { return nil }
         self = .edit(route: String(match.1), id: id)
     }
@@ -63,7 +79,7 @@ enum PaymentIsland {
         } else {
             UserDefaults.standard.removeObject(forKey: routeKey)
         }
-        for old in Live.activities where old.attributes.route != value { finish(old) }
+        for old in Live.activities where !old.attributes.isLocal && old.attributes.route != value { finish(old) }
     }
 
     static func start() {
@@ -75,6 +91,8 @@ enum PaymentIsland {
     }
 
     private static func receive(_ live: Live) {
+        // 本地 LiveActivityIntent 灵动岛由 QuickCaptureRunner 独立管理，不能误杀。
+        guard !live.attributes.isLocal else { return }
         guard timers[live.id] == nil else { return }
         let data = UserDefaults.standard.stringArray(forKey: routeKey)
         guard let tag = ShortcutAuthTag.fingerprint(Token.read()),
@@ -105,7 +123,9 @@ enum PaymentIsland {
     }
 
     static func dismiss(entry id: Int) {
-        for live in Live.activities where live.attributes.entryID == id { finish(live) }
+        for live in Live.activities where live.attributes.entryID == id || live.content.state.entryID == id {
+            finish(live)
+        }
     }
 
     private static func finish(_ live: Live) {

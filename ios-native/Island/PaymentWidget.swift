@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -8,158 +9,477 @@ import WidgetKit
 struct PaymentWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PaymentActivity.self) { context in
-            LockedPayment(test: context.state.isConnectionTest).widgetURL(context.attributes.entryURL)
+            LockedPayment(state: context.state)
+                .widgetURL(context.attributes.destinationURL(for: context.state))
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { ExpandedStatus(test: context.state.isConnectionTest) }
+            let targetURL = context.attributes.destinationURL(for: context.state)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    ExpandedStatus(state: context.state)
+                }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if !context.state.isConnectionTest { ExpandedCategory(state: context.state) }
+                    if !context.state.isConnectionTest {
+                        ExpandedMeta(state: context.state)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     if context.state.isConnectionTest {
-                        Text("灵动岛测试，未写入账本").foregroundStyle(Color.soft)
+                        Text("灵动岛测试，未写入账本")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.soft)
                     } else {
-                        ExpandedPayment(state: context.state, url: context.attributes.entryURL)
+                        ExpandedBody(
+                            state: context.state,
+                            url: targetURL,
+                            editURL: context.attributes.editEntryURL(for: context.state)
+                        )
                     }
                 }
             } compactLeading: {
-                Coin().frame(width: 22, height: 22).accessibilityLabel("记元")
+                Coin()
+                    .frame(width: 22, height: 22)
+                    .opacity(context.state.isAnalyzing ? 0.85 : 1)
+                    .accessibilityLabel("记元")
             } compactTrailing: {
-                if context.state.isConnectionTest {
-                    Text("已连接").font(.caption.weight(.medium)).foregroundStyle(.white)
-                } else {
-                    CompactAmount(cents: context.state.cents)
-                }
+                CompactTrailing(state: context.state)
             } minimal: {
-                Coin().frame(width: 22, height: 22).accessibilityLabel(context.state.isConnectionTest ? "记元，已连接" : "记元，已记账")
+                Coin()
+                    .frame(width: 22, height: 22)
+                    .accessibilityLabel("记元")
             }
-            .widgetURL(context.attributes.entryURL)
-            .keylineTint(.coin)
+            .widgetURL(targetURL)
+            .keylineTint(context.state.isDuplicate || context.state.phase == "pending" ? .amber : .coin)
         }
-        // 手表与车载默认取紧凑视图，会带出金额。声明 small 后改用锁屏视图。
+        // 手表与车载默认取紧凑视图，会带出金额。声明 small 后改用锁屏隐私视图。
         .supplementalActivityFamilies([.small])
     }
 }
 
-/// 锁屏、横幅、待机、手表与车载共用，只说明已记账，不带金额、商户和分类。
+/// 锁屏、横幅、待机、手表与车载共用，不暴露具体金额与商户，保护隐私。
 private struct LockedPayment: View {
-    let test: Bool
+    let state: PaymentActivity.ContentState
+    var label: String {
+        switch state.phase {
+        case "connectionTest": return "记元连接测试，未记账"
+        case "analyzing": return "正在识图…"
+        case "duplicate": return "发现相近流水，轻点查看"
+        case "pending": return "待支付订单，未入账"
+        case "refund": return "退款记录，轻点核对"
+        case "review": return "识图完成，轻点核对"
+        case "undone": return "已撤回刚记的流水"
+        case "failed": return "识图未完成，轻点重试"
+        case "invalid": return "未识别到交易"
+        default: return "已记账 · 轻点修改"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Coin().frame(width: 28, height: 28)
-            Text(test ? "记元连接测试，未记账" : "已记账").font(.headline).lineLimit(1)
+            Coin().frame(width: 26, height: 26)
+            Text(label).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 0)
+            if let model = state.model, !model.isEmpty, !state.isConnectionTest {
+                Text(model)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
         .accessibilityElement(children: .combine)
     }
 }
 
-// MARK: - 紧凑
+// MARK: - 紧凑态
 
-private struct CompactAmount: View {
-    let cents: Int
+private struct CompactTrailing: View {
+    let state: PaymentActivity.ContentState
     var body: some View {
-        if #available(iOS 27.0, *) { AdaptiveAmount(cents: cents) } else { AmountLabel(cents: cents, limited: false) }
+        switch state.phase {
+        case "connectionTest":
+            Text("已连接").font(.caption.weight(.medium)).foregroundStyle(.white)
+        case "analyzing":
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.coinText)
+                Text("识图")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+            }
+        case "recorded":
+            CompactAmount(cents: state.cents, kind: state.kind)
+        case "duplicate":
+            Text("重复")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.amber)
+        case "pending":
+            Text("待付")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.amber)
+        case "refund":
+            Text("退款")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.amber)
+        case "review":
+            Text("核对")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.coinText)
+        case "undone":
+            Text("已撤回")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.soft)
+        case "failed", "invalid":
+            Text("未记")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.dangerSoft)
+        default:
+            CompactAmount(cents: state.cents, kind: state.kind)
+        }
     }
 }
 
-/// iOS 27 起，部分场景会收窄灵动岛。
+private struct CompactAmount: View {
+    let cents: Int
+    let kind: String?
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            AdaptiveAmount(cents: cents, kind: kind)
+        } else {
+            AmountLabel(cents: cents, kind: kind, limited: false)
+        }
+    }
+}
+
 @available(iOS 27.0, *)
 private struct AdaptiveAmount: View {
     @Environment(\.isDynamicIslandLimitedInWidth) private var limited
     let cents: Int
-    var body: some View { AmountLabel(cents: cents, limited: limited) }
+    let kind: String?
+    var body: some View { AmountLabel(cents: cents, kind: kind, limited: limited) }
 }
 
 private struct AmountLabel: View {
     let cents: Int
+    let kind: String?
     let limited: Bool
     var body: some View {
-        Text(Spent.compact(cents, limited: limited))
+        Text(Spent.compact(cents, kind: kind, limited: limited))
             .font(.system(size: 14, weight: .semibold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.7)
-            .foregroundStyle(.white)
-            .accessibilityLabel("支出 \(Spent.full(cents))")
+            .foregroundStyle(Spent.isPositive(kind) ? Color.coinText : .white)
             .privacySensitive()
     }
 }
 
-// MARK: - 展开
+// MARK: - 展开态顶栏
 
 private struct ExpandedStatus: View {
-    var test = false
-    var body: some View {
-        HStack(spacing: 8) {
-            Coin().frame(width: 24, height: 24)
-            Text(test ? "已连接" : "已记账").font(.system(size: 15, weight: .medium)).foregroundStyle(.white).fixedSize()
+    let state: PaymentActivity.ContentState
+
+    private var title: String {
+        switch state.phase {
+        case "connectionTest": return "已连接"
+        case "analyzing": return "正在识图"
+        case "duplicate": return "已有相近流水"
+        case "pending": return "待支付 · 未入账"
+        case "refund": return "退款记录"
+        case "review": return "请核对"
+        case "invalid": return "未识别到交易"
+        case "undone": return "已撤回"
+        case "failed": return "识图未完成"
+        default: return "已记账"
         }
-        .frame(height: 28)
+    }
+
+    private var tint: Color {
+        switch state.phase {
+        case "duplicate", "pending", "refund": return .amber
+        case "failed": return .dangerSoft
+        case "undone", "invalid": return .soft
+        default: return .white
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Coin().frame(width: 22, height: 22)
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+                .fixedSize()
+        }
+        .frame(height: 26)
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct ExpandedCategory: View {
+private struct ExpandedMeta: View {
     let state: PaymentActivity.ContentState
+
+    private var text: String {
+        [state.category, state.model]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
     var body: some View {
-        Text(state.category)
-            .font(.system(size: 15)).foregroundStyle(Color.soft)
-            .lineLimit(1).truncationMode(.tail)
-            .frame(height: 28)
-            .privacySensitive()
+        if !text.isEmpty {
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.soft)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(height: 26)
+                .privacySensitive()
+        }
     }
 }
 
-private struct ExpandedPayment: View {
+// MARK: - 展开态主内容（小布记账式：一眼看清结果 + 点灵动岛直达修改 + 岛内快捷撤回/确认）
+
+private struct ExpandedBody: View {
     let state: PaymentActivity.ContentState
     let url: URL?
+    let editURL: URL?
+
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Spent.full(state.cents))
-                    .font(.system(size: 28, weight: .semibold)).monospacedDigit()
-                    .minimumScaleFactor(0.45)
+        switch state.phase {
+        case "analyzing":
+            HStack(spacing: 10) {
+                ProgressView()
+                    .tint(Color.coinText)
+                    .controlSize(.small)
+                Text(state.detail ?? "正在用 AI 识别屏幕中的交易…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.soft)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
+
+        case "undone":
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.coinText)
+                Text(state.detail ?? "已撤回这笔流水")
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
-                if !state.merchant.isEmpty {
-                    Text(state.merchant).font(.system(size: 15)).foregroundStyle(Color.soft).truncationMode(.tail)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button(intent: DismissCaptureIslandIntent()) {
+                    Text("收起")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.soft)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(.white.opacity(0.12), in: .capsule)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 6)
+
+        case "failed", "invalid":
+            HStack(spacing: 10) {
+                Text(state.phase == "invalid" ? "当前画面未识别到有效交易" : (state.detail ?? "请检查模型设置后重试"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.soft)
+                    .lineLimit(2)
+                    .privacySensitive()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let url, state.isFailed {
+                    let hasEntry = (state.entryID ?? 0) > 0
+                    Link(destination: url) {
+                        Text(hasEntry ? "查看" : "设置")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.coinText)
+                            .fixedSize()
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(Color.coin.opacity(0.22), in: .capsule)
+                    }
                 }
             }
-            .lineLimit(1)
-            .privacySensitive()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let url {
-                Link(destination: url) {
-                    Text("修改")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.coinText)
-                        .fixedSize()
-                        .padding(.horizontal, 18).frame(height: 44)
-                        .background(Color.coin.opacity(0.22), in: .capsule)
-                        .contentShape(.capsule)
+            .padding(.top, 6)
+
+        case "duplicate":
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Spent.full(state.cents, kind: state.kind))
+                        .font(.system(size: 24, weight: .semibold, design: .serif)).monospacedDigit()
+                        .minimumScaleFactor(0.55)
+                        .foregroundStyle(.white)
+                    Text(state.merchant.isEmpty ? (state.detail ?? "1 分钟内已记过") : "\(state.merchant) · \(state.clock ?? "已记")")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.soft)
+                }
+                .lineLimit(1)
+                .privacySensitive()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    if let editTarget = editURL ?? url {
+                        Link(destination: editTarget) {
+                            Text("改原笔")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white)
+                                .fixedSize()
+                                .padding(.horizontal, 11)
+                                .frame(height: 36)
+                                .background(.white.opacity(0.14), in: .capsule)
+                        }
+                    }
+                    if state.canConfirm == true, let cid = state.captureID, !cid.isEmpty {
+                        Button(intent: ConfirmPendingCaptureIntent(captureID: cid)) {
+                            Text("仍记一笔")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(Color.coin, in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
+            .padding(.top, 4)
+
+        case "pending", "refund", "review":
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if state.cents > 0 {
+                        Text(Spent.full(state.cents, kind: state.kind))
+                            .font(.system(size: 24, weight: .semibold, design: .serif)).monospacedDigit()
+                            .minimumScaleFactor(0.55)
+                            .foregroundStyle(.white)
+                    }
+                    let subtitle = !state.merchant.isEmpty
+                        ? state.merchant
+                        : (state.detail ?? "点开核对明细")
+                    Text(subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.soft)
+                }
+                .lineLimit(1)
+                .privacySensitive()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    if let url {
+                        Link(destination: url) {
+                            Text("修改")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white)
+                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(.white.opacity(0.14), in: .capsule)
+                        }
+                    }
+                    if state.canConfirm == true, let cid = state.captureID, !cid.isEmpty {
+                        Button(intent: ConfirmPendingCaptureIntent(captureID: cid)) {
+                            Text(state.phase == "pending" ? "已付记账" : "记一笔")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(Color.coin, in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.top, 4)
+
+        default:
+            // recorded（默认已记账态）
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Spent.full(state.cents, kind: state.kind))
+                        .font(.system(size: 26, weight: .semibold, design: .serif)).monospacedDigit()
+                        .minimumScaleFactor(0.5)
+                        .foregroundStyle(Spent.isPositive(state.kind) ? Color.coinText : .white)
+                    let line = [state.merchant, state.clock]
+                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · ")
+                    if !line.isEmpty {
+                        Text(line)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.soft)
+                            .truncationMode(.tail)
+                    }
+                }
+                .lineLimit(1)
+                .privacySensitive()
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    if let eid = state.entryID, eid > 0, let ver = state.entryVersion {
+                        Button(intent: UndoCaptureEntryIntent(entryID: eid, entryVersion: ver)) {
+                            Text("撤回")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color.soft)
+                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(.white.opacity(0.12), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let url {
+                        Link(destination: url) {
+                            Text("修改")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.coinText)
+                                .fixedSize()
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(Color.coin.opacity(0.24), in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 4)
         }
-        .padding(.top, 4)
     }
 }
 
 // MARK: - 金额
 
 private enum Spent {
-    static func full(_ cents: Int) -> String {
-        let value = cents.magnitude
-        let yuan = (value / 100).formatted(.number.grouping(.automatic).locale(Locale(identifier: "zh_CN")))
-        return "-¥\(yuan).\(pad(value % 100))"
+    static func isPositive(_ kind: String?) -> Bool {
+        kind == "income" || kind == "refund"
     }
 
-    /// 一万元以内显示到分，再大按万、亿、万亿缩写。缩写只截断不进位，完整金额在展开视图。
-    static func compact(_ cents: Int, limited: Bool) -> String {
+    static func prefix(_ kind: String?) -> String {
+        switch kind {
+        case "income", "refund": return "+¥"
+        case "transfer", "receivable": return "¥"
+        default: return "-¥"
+        }
+    }
+
+    static func full(_ cents: Int, kind: String?) -> String {
+        let value = cents.magnitude
+        let yuan = (value / 100).formatted(.number.grouping(.automatic).locale(Locale(identifier: "zh_CN")))
+        return "\(prefix(kind))\(yuan).\(pad(value % 100))"
+    }
+
+    static func compact(_ cents: Int, kind: String?, limited: Bool) -> String {
         let value = cents.magnitude, yuan = value / 100
+        let sign = prefix(kind)
         let units: [(size: UInt, name: String)] = [(1_000_000_000_000, "万亿"), (100_000_000, "亿"), (10_000, "万")]
         guard let unit = units.first(where: { yuan >= $0.size }) else {
-            return limited && yuan >= 100 ? "-¥\(yuan)" : "-¥\(yuan).\(pad(value % 100))"
+            return limited && yuan >= 100 ? "\(sign)\(yuan)" : "\(sign)\(yuan).\(pad(value % 100))"
         }
         let whole = yuan / unit.size, part = yuan % unit.size * 100 / unit.size
-        return "-¥\(whole)\(whole < 100 && part > 0 ? ".\(pad(part))" : "")\(unit.name)"
+        return "\(sign)\(whole)\(whole < 100 && part > 0 ? ".\(pad(part))" : "")\(unit.name)"
     }
 
     private static func pad(_ value: UInt) -> String { value < 10 ? "0\(value)" : "\(value)" }
@@ -167,7 +487,6 @@ private enum Spent {
 
 // MARK: - 方孔钱
 
-/// 按 AppIcon.icon/Assets/mark.svg 的比例绘制：圆边、圆角方孔，方孔逆时针偏 4 度。
 private struct Coin: View {
     var body: some View { CoinShape().fill(Color.coin, style: FillStyle(eoFill: true)).aspectRatio(1, contentMode: .fit) }
 }
@@ -184,29 +503,11 @@ private struct CoinShape: Shape {
     }
 }
 
-/// 取自 Theme 的深色值，灵动岛始终为黑底。
+/// 灵动岛始终为纯黑底。
 private extension Color {
     static let coin = Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255)
     static let coinText = Color(red: 235 / 255, green: 157 / 255, blue: 130 / 255)
+    static let amber = Color(red: 232 / 255, green: 199 / 255, blue: 127 / 255)
+    static let dangerSoft = Color(red: 242 / 255, green: 154 / 255, blue: 163 / 255)
     static let soft = Color(red: 179 / 255, green: 175 / 255, blue: 163 / 255)
 }
-
-#if PAYMENT_DEMO
-/// 测试 App 专用，复用正式展开视图。外框与镜头位置仅为近似，真实边距以系统为准。
-struct PaymentExpandedDemo: View {
-    var state = PaymentActivity.ContentState(cents: 1800, merchant: "示例咖啡", category: "餐饮", phase: "recorded")
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                ExpandedStatus()
-                Spacer(minLength: 120)
-                ExpandedCategory(state: state)
-            }
-            ExpandedPayment(state: state, url: PaymentActivity(route: String(repeating: "0", count: 32), entryID: 1).entryURL)
-        }
-        .padding(.horizontal, 20).padding(.vertical, 16)
-        .frame(maxWidth: 371)
-        .background(.black, in: .rect(cornerRadius: 44, style: .continuous))
-    }
-}
-#endif

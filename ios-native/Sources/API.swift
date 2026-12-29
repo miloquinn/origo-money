@@ -180,6 +180,8 @@ struct API {
     /// 低频管理在网页完成，地址里不带任何凭证。
     static var web: URL { URL(string: "#settings", relativeTo: endpoint.deletingLastPathComponent())!.absoluteURL }
     private static let session = makeSession(timeout: 25)
+    /// 后台 LiveActivityIntent 单次超时收紧到 22s，避免主模型卡死导致 Shortcuts 30s 看门狗强杀来不及回退。
+    private static let backgroundAI = makeSession(timeout: 22)
     /// 模型回复较慢，单独放宽等待时间。
     private static let patient = makeSession(timeout: 125)
     private static func makeSession(timeout: TimeInterval) -> URLSession {
@@ -223,11 +225,15 @@ struct API {
     }
     private struct Failure: Decodable { let detail: String }
 
-    private func send(_ path: String, _ method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, type: String = "application/json", open: Bool = false, ledger: Bool = false, patient: Bool = false) async throws -> Data {
+    private func send(_ path: String, _ method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, type: String = "application/json", open: Bool = false, ledger: Bool = false, patient: Bool = false, customTimeout: TimeInterval? = nil) async throws -> Data {
         guard open || token != nil else { throw APIError(status: 401, message: "请先登录") }
         var request = URLRequest(url: base.appending(path: path).appending(queryItems: query))
         request.httpMethod = method
-        if patient { request.timeoutInterval = 125 }
+        if let customTimeout {
+            request.timeoutInterval = customTimeout
+        } else if patient {
+            request.timeoutInterval = 125
+        }
         request.httpBody = body
         if !open, let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         // 请求只发往当前记元后端，第三方服务不经过这里。
@@ -235,8 +241,15 @@ struct API {
         // 只有账务请求区分账本，账号和登录接口不带。
         if ledger { request.setValue(String(book), forHTTPHeaderField: "X-Money-Book") }
         if body != nil { request.setValue(type, forHTTPHeaderField: "Content-Type") }
+        let chosenSession: URLSession = if let customTimeout, customTimeout <= 25 {
+            Self.backgroundAI
+        } else if patient {
+            Self.patient
+        } else {
+            Self.session
+        }
         let data: Data, response: URLResponse
-        do { (data, response) = try await (patient ? Self.patient : Self.session).data(for: request) }
+        do { (data, response) = try await chosenSession.data(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let urlError as URLError {
             switch urlError.code {
@@ -274,29 +287,33 @@ struct API {
         try await post("auth/" + path, fields.merging(["device": UIDevice.current.model]) { $1 }, open: open)
     }
 
+    struct OrigoAIReply: Decodable {
+        let content: String
+        let model: String?
+        let modelLabel: String?
+    }
+
     /// 官方服务器凭当前记元会话使用本人的元知 AI，不另带元知凭证。
-    func origoAssistant(_ body: Data) async throws -> String {
-        struct Reply: Decodable { let content: String }
+    func origoAssistant(_ body: Data) async throws -> OrigoAIReply {
         try requireOfficial()
-        return (try decode(await send("assistant/origo", "POST", body: body, ledger: true, patient: true)) as Reply).content
+        return try decode(await send("assistant/origo", "POST", body: body, ledger: true, patient: true))
     }
     func origoAIStatus() async throws -> OrigoAIStatus {
         try requireOfficial()
         return try decode(await send("ai/origo/status"))
     }
-    func origoVision(jpeg: Data, model: String, bookKind: Book.Kind) async throws -> String {
+    func origoVision(jpeg: Data, model: String, bookKind: Book.Kind, timeout: TimeInterval? = nil) async throws -> OrigoAIReply {
         struct Request: Encodable {
             let image: String
             let model: String
             let bookKind: String
             enum CodingKeys: String, CodingKey { case image, model, bookKind = "book_kind" }
         }
-        struct Reply: Decodable { let content: String }
         try requireOfficial()
         let payload = try JSONEncoder().encode(
             Request(image: jpeg.base64EncodedString(), model: model, bookKind: bookKind.rawValue)
         )
-        return (try decode(await send("ai/origo/vision", "POST", body: payload, ledger: true, patient: true)) as Reply).content
+        return try decode(await send("ai/origo/vision", "POST", body: payload, ledger: true, patient: timeout == nil, customTimeout: timeout))
     }
 
     // 元知邮箱、密码、验证码和 challenge 只发往官方服务器。
@@ -379,7 +396,10 @@ struct API {
         _ = try await send("entries/\(entry.id)", "PUT", body: JSONEncoder().encode(Body(fields: fields, version: entry.version)), ledger: true)
     }
     func delete(_ entry: Entry) async throws {
-        _ = try await send("entries/\(entry.id)", "DELETE", query: [.init(name: "version", value: String(entry.version))], ledger: true)
+        try await delete(id: entry.id, version: entry.version)
+    }
+    func delete(id: Int, version: Int) async throws {
+        _ = try await send("entries/\(id)", "DELETE", query: [.init(name: "version", value: String(version))], ledger: true)
     }
     func importFile(_ data: Data, name: String, commit: Bool, revision: Int? = nil, include: Set<Int> = []) async throws -> ImportResult {
         let mark = "money-" + UUID().uuidString

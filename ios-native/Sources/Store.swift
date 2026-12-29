@@ -57,7 +57,9 @@ final class Store {
     var pendingVisionCapture: QuickCaptureImage?
     var postCaptureAction: PostCaptureAction?
     var pendingVisionChatDraft: (Data, String)?
+    var showAISettingsFromLink = false
     private var queuedVisionJPEG: Data?
+    private var pendingQuickLink: QuickPaymentLink?
     var toast: String?
     var path: [Route] = []
     /// 只在内存里停留到用户确认已保存。
@@ -85,7 +87,22 @@ final class Store {
     private static let welcome = "登录后查看你的流水。"
 
     func boot() async {
-        guard api.token != nil else { phase = .login(Self.welcome); return }
+        QuickCaptureRunner.shared.activeStore = self
+        Task.detached(priority: .utility) { CaptureCache.prune() }
+        Task { await QuickCaptureRunner.shared.cleanupStaleLocalIslands() }
+        if api.token == nil {
+            let state = Token.readWithState()
+            if state.locked {
+                phase = .failed("请解锁 iPhone 后重试打开账本。")
+                return
+            }
+            if let freshToken = state.token {
+                api = API(token: freshToken, book: book.id)
+            } else {
+                phase = .login(Self.welcome)
+                return
+            }
+        }
         phase = .boot
         await refresh()
     }
@@ -93,6 +110,7 @@ final class Store {
     /// 登录、注册、开通、找回和改密都从这里换上新会话。
     func enter(_ auth: Auth) async {
         let same = phase == .ready && user?.id == auth.user.id
+        QuickCaptureRunner.shared.invalidateSession()
         if same { quick.clear(); session += 1; generation += 1; newest = nil; path = [] } else { reset(); phase = .boot }
         let saved = Token.write(auth.token)
         // 换人时 reset 已回到个人账本，同一个人改密则留在原账本。
@@ -103,7 +121,51 @@ final class Store {
         await refresh()
         if !saved, session == ticket { toast = "登录状态没有存下来，下次打开需要重新登录。" }
     }
-    func apply(_ fresh: User) { if fresh.id == user?.id { user = fresh } }
+    func apply(_ fresh: User) {
+        if fresh.id == user?.id {
+            user = fresh
+            syncAccountContextCache()
+        }
+    }
+
+    private func syncAccountContextCache() {
+        guard let user else { return }
+        AccountContextCache.save(
+            serverAddress: serverAddress,
+            token: api.token,
+            userID: user.id,
+            origoAccount: origoAccount,
+            personalBookName: latest(.personal).name
+        )
+    }
+
+    /// 零阻塞写入本地内存（保持与服务端一致的时间倒序），仅前台活跃时静默同步，避免后台挂起误置 stale。
+    func upsertEntryLocally(_ entry: Entry) {
+        if book.id == Book.personal.id {
+            var next = entries.filter { $0.id != entry.id }
+            next.append(entry)
+            next.sort { $0.time != $1.time ? $0.time > $1.time : $0.id > $1.id }
+            withAnimation(.snappy) { entries = next }
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        let ticket = session
+        Task {
+            guard ticket == session, phase == .ready else { return }
+            await refresh()
+        }
+    }
+
+    func removeEntryLocally(id: Int) {
+        if book.id == Book.personal.id {
+            withAnimation(.snappy) { entries.removeAll { $0.id == id } }
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        let ticket = session
+        Task {
+            guard ticket == session, phase == .ready else { return }
+            await refresh()
+        }
+    }
 
     func openSetup() { page = .settings; path = [.setup] }
     func receive(_ file: IncomingFile) {
@@ -128,6 +190,7 @@ final class Store {
                 let list = try await api.load()
                 guard mine == generation else { return await newest?.value ?? false }
                 if user == known { user = person }
+                syncAccountContextCache()
                 accept(list)
                 return true
             } catch {
@@ -142,6 +205,9 @@ final class Store {
 
     /// 回到前台时静默刷新，几个事件叠在一起时只取一次。
     func wake() async {
+        QuickCaptureRunner.shared.activeStore = self
+        Task.detached(priority: .utility) { CaptureCache.prune() }
+        Task { await QuickCaptureRunner.shared.cleanupStaleLocalIslands() }
         guard phase == .ready else { return }
         deliverQueuedVisionCapture()
         if ShortcutSync.hasNewRecord(since: lastTry) || Date.now.timeIntervalSince(lastTry) > 3 {
@@ -173,11 +239,15 @@ final class Store {
             phase = .login("请先登录，再使用 AI 识图记账。")
             return
         }
+        if shouldClean { CaptureCache.protectInboxFile(url) }
         let ticket = session
         Task {
             let jpeg = await Task.detached(priority: .userInitiated) {
                 defer {
-                    if shouldClean { try? FileManager.default.removeItem(at: url) }
+                    if shouldClean {
+                        try? FileManager.default.removeItem(at: url)
+                        CaptureCache.unprotectInboxFile(url)
+                    }
                 }
                 return VisionImageCoder.prepareJPEG(from: url)
             }.value
@@ -240,7 +310,22 @@ final class Store {
 
     func handleQuickLink(_ url: URL) async {
         guard let link = QuickPaymentLink(url) else { return }
+        if case .boot = phase {
+            pendingQuickLink = link
+            return
+        }
+        await dispatchQuickLink(link)
+    }
+
+    private func dispatchQuickLink(_ link: QuickPaymentLink) async {
         switch link {
+        case .open:
+            return
+        case .aiSettings:
+            guard phase == .ready, editor == nil else { return }
+            pendingVisionCapture = nil
+            await QuickCaptureRunner.shared.dismissAllLocalIslands()
+            showAISettingsFromLink = true
         case .capture:
             guard phase == .ready else {
                 if case .login = phase { phase = .login("请先登录，再使用 AI 识图记账。") }
@@ -256,7 +341,30 @@ final class Store {
             }
         case .paired:
             if api.official, api.token != nil { await quick.refresh(api, force: true) }
+        case .editLocal(let id):
+            pendingVisionCapture = nil
+            await QuickCaptureRunner.shared.dismissAllLocalIslands()
+            await openEntryForEdit(id: id)
+        case .captureResult(let cid):
+            pendingVisionCapture = nil
+            await QuickCaptureRunner.shared.dismissAllLocalIslands()
+            guard phase == .ready, editor == nil else { return }
+            let accountKey = "\(serverAddress)|\(user?.id ?? -1)"
+            guard let loaded = CaptureCache.load(id: cid, accountKey: accountKey) else {
+                toast = "这条临时识图记录已自动清理。"
+                return
+            }
+            if loaded.record.status != "duplicate",
+               loaded.record.drafts.count == 1,
+               let draft = loaded.record.drafts.first?.toChatDraft() {
+                let ticket = session
+                guard await ensurePersonalBook(ticket: ticket) else { return }
+                reviewChat(draft, asNew: true)
+            } else {
+                pendingVisionCapture = QuickCaptureImage(record: loaded.record, jpeg: loaded.jpeg)
+            }
         case .edit(let route, let id):
+            pendingVisionCapture = nil
             if api.official, api.token != nil { await openEntryForEdit(id: id, quickRoute: route) }
         }
     }
@@ -285,6 +393,23 @@ final class Store {
             }
         }
         guard ticket == session, phase == .ready, book.id == Book.personal.id else { return }
+
+        // 本地刚记入的流水已在内存中，秒开编辑页；仅未刚切账本时后台静默同步。
+        if quickRoute == nil, let cached = entries.first(where: { $0.id == id }) {
+            PaymentIsland.dismiss(entry: id)
+            filter = LedgerFilter()
+            page = .ledger
+            month = cached.month
+            editor = EditorModel(store: self, entry: cached)
+            if !needsSwitch {
+                Task {
+                    guard ticket == session, phase == .ready else { return }
+                    await refresh()
+                }
+            }
+            return
+        }
+
         if !needsSwitch, !(await refresh()) {
             if ticket == session { toast = "暂时无法同步，请联网后重试。" }
             return
@@ -294,7 +419,7 @@ final class Store {
         filter = LedgerFilter()
         page = .ledger
         if let target = entries.first(where: { $0.id == id }) {
-            if quickRoute != nil { PaymentIsland.dismiss(entry: id) }
+            PaymentIsland.dismiss(entry: id)
             month = target.month
             editor = EditorModel(store: self, entry: target)
         } else {
@@ -312,6 +437,10 @@ final class Store {
         if phase != .ready {
             withAnimation { phase = .ready }
             deliverQueuedVisionCapture()
+            if let pending = pendingQuickLink {
+                pendingQuickLink = nil
+                Task { await dispatchQuickLink(pending) }
+            }
         } else { editor?.sync() }
     }
 
@@ -372,11 +501,16 @@ final class Store {
         newest = nil
         let cleared = Token.write(nil)
         ShortcutSync.clear()
+        AccountContextCache.clear()
+        CaptureCache.clearAll()
+        QuickCaptureRunner.shared.invalidateSession()
         quick.clear()
         pendingVisionCapture = nil
         postCaptureAction = nil
         pendingVisionChatDraft = nil
         queuedVisionJPEG = nil
+        pendingQuickLink = nil
+        showAISettingsFromLink = false
         api = API(token: nil); user = nil; recoveryCode = nil
         icons = [:]; iconsJob += 1
         book = .personal; books = [.personal]; importOwner = nil; booksDone = booksJob; switchJob += 1
@@ -479,11 +613,16 @@ final class Store {
         guard Token.write(nil) else {throw serviceError("无法移除旧凭证，请解锁后重试")}
         UserDefaults.standard.set(address.isEmpty ? nil : normalized,forKey:"moneyServer")
         ShortcutSync.clear()
+        AccountContextCache.clear()
+        CaptureCache.clearAll()
+        QuickCaptureRunner.shared.invalidateSession()
         quick.clear()
         pendingVisionCapture = nil
         postCaptureAction = nil
         pendingVisionChatDraft = nil
         queuedVisionJPEG = nil
+        pendingQuickLink = nil
+        showAISettingsFromLink = false
         session += 1; incoming=nil
         api=API(token:nil); serverAddress=normalized;phase = .login("")
     }

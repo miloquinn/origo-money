@@ -1,3 +1,4 @@
+import ActivityKit
 import PhotosUI
 import SwiftUI
 
@@ -509,7 +510,7 @@ struct ShortcutView: View {
                     lead(
                         "square.and.arrow.down",
                         "添加「记元快记」",
-                        "只需 3 个系统动作，无需配对码。点下方存入「文件」后，轻点该文件即可添加到快捷指令。"
+                        "仅需 2 个动作，后台直接用视觉 AI 识图并在灵动岛弹出结果，无需跳出微信或支付宝。点下方存入「文件」后轻点即可导入。"
                     )
                     if let template {
                         ShareLink(item: template, preview: SharePreview("记元快记")) {
@@ -587,8 +588,13 @@ struct ShortcutView: View {
                 )) {
                     Text("已付款单笔自动入账").foregroundStyle(Color.ink)
                 }
+                SettingRow(
+                    "灵动岛实时结果",
+                    icon: "capsule.tophalf.filled",
+                    value: ActivityAuthorizationInfo().areActivitiesEnabled ? "已开启" : "请在系统设置开启"
+                )
             } footer: {
-                Text("截屏后直接交给 AI 视觉识别，不再使用本地文字提取；首位无额度或异常时自动回退至备用模型。")
+                Text("快捷指令在后台直接调用视觉 AI 识图并在灵动岛弹出结果，点击灵动岛即可改账或撤回；截屏不存系统相册，本机最多保留 10 条临时小图并自动清理。")
             }
             .listRowBackground(Color.card)
             .listRowSeparatorTint(.hairline)
@@ -606,7 +612,7 @@ struct ShortcutView: View {
 
                 if let template {
                     ShareLink(item: template, preview: SharePreview("记元快记")) {
-                        SettingRow("重新获取「记元快记」", icon: "square.and.arrow.down", value: "3 步免配对")
+                        SettingRow("重新获取「记元快记」", icon: "square.and.arrow.down", value: "2 步灵动岛")
                     }
                 }
                 Button {

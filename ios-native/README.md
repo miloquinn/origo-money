@@ -14,7 +14,7 @@
 
 1. **选择站点。** 官方服务用元知账号登录。已有自建站的话，登录页底部点「更换 → 自建」，填 HTTPS 根地址，例如 `https://money.example.org`，点「使用这个服务器」，用本地账号登录。
 2. **记账。** 点「＋」手动填写，或去「对话」说一句「昨天午饭 28 元」。检查分类、金额和日期，再保存。个人和公司账本可以在总览切换。
-3. **用快捷指令。** 在「设置 → 快捷指令」点「保存并添加」将「记元快记」存到「文件」后打开添加，并绑定 iPhone「轻点背面两下」。指令仅包含 3 个系统内置动作（截屏 → 转换 JPEG → 在记元中打开），官方站与自建站通用，无需配置码或专用码。触发后由你排好的「识图模型」直接看图识别，单笔已付款可自动入账并随时修改，待支付与退款先确认再入账。[设置与数据去向](../docs/account.md)
+3. **用快捷指令。** 在「设置 → 快捷指令」将「记元快记」存入「文件」后轻点添加，并绑定 iPhone「轻点背面两下」。指令仅包含 2 个动作（截屏 → 后台 AI 识图记账），官方站与自建站通用，无需配置码。触发后**无需跳出微信或支付宝**，后台调用你排好的「识图模型」并在**灵动岛**弹出结果，点击灵动岛即可修改，也可在岛内一键撤回或确认；截屏不存系统相册，本机最多保留 10 条临时小图并自动清理。[设置与数据去向](../docs/account.md)
 4. **对账。** 从「设置 → 导入账单」选择 CSV 或单工作表 XLSX，先看预览。回到[明细](docs/images/ledger.png)搜索某笔流水，在[年账单](docs/images/year.png)看逐月趋势。
 
 切换站点前保存草稿，到「设置」退出登录。账号、设备标识和模型配置按站点隔离，换站不会搬走流水。请勿将元知密码填入自建站。
@@ -43,8 +43,8 @@ Release 默认连接官方站。自行签名需要为 App 和扩展设置团队�
 
 ## 维护入口
 
-`quick_template.py` 生成仅含 3 个系统内置动作的纯视觉快捷指令模板（截屏 → 转换 JPEG → 在记元中打开），官方与自建通用，零配置码。
+`quick_template.py` 生成仅含 2 个动作的后台视觉识图快捷指令模板（截屏 → `QuickCaptureIntent` 后台识图与灵动岛展示），官方与自建通用，零配置码。
 
-[API.swift](Sources/API.swift) 处理会话与安装标识，[Store.swift](Sources/Store.swift) 管理切站状态，[Integration.swift](Sources/Integration.swift) 与 [AISettingsView.swift](Sources/AISettingsView.swift) 负责多模型配置、自动回退与纯视觉 AI 识图，[QuickCaptureSheet.swift](Sources/QuickCaptureSheet.swift) 处理快捷指令截屏识别与入账确认，[AutomationView.swift](Sources/AutomationView.swift) 管理快捷指令引导和 MCP。工程文件已入库，调整结构时先改 [project.yml](project.yml)，再运行 `xcodegen generate`。
+[API.swift](Sources/API.swift) 处理会话与安装标识，[Store.swift](Sources/Store.swift) 管理切站状态与零阻塞本地刷新，[Integration.swift](Sources/Integration.swift) 与 [AISettingsView.swift](Sources/AISettingsView.swift) 负责多模型配置、自动回退与纯视觉 AI 识图，[QuickCaptureRunner.swift](Sources/QuickCaptureRunner.swift)、[CaptureCache.swift](Sources/CaptureCache.swift) 与 [PaymentWidget.swift](Island/PaymentWidget.swift) 负责后台 `LiveActivityIntent`、灵动岛结果交互与 ≤10 条受限本地缓存，[QuickCaptureSheet.swift](Sources/QuickCaptureSheet.swift) 处理 App 内液态玻璃识图浮卡，[AutomationView.swift](Sources/AutomationView.swift) 管理快捷指令引导和 MCP。工程文件已入库，调整结构时先改 [project.yml](project.yml)，再运行 `xcodegen generate`。
 
 截图使用合成数据。代码以 [AGPL-3.0](../LICENSE) 授权，名称和图标见[品牌使用说明](../TRADEMARKS.md)。
