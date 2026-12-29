@@ -1,5 +1,6 @@
 package xin.origo.money
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -13,28 +14,43 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -42,17 +58,22 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.collections.immutable.toPersistentList
 import ui.feice.mochi.basic.*
 import ui.feice.mochi.effect.glow.mochiPressIndication
+import ui.feice.mochi.effect.mask.MochiFadeEdges
+import ui.feice.mochi.effect.mask.mochiProgressiveBlur
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiColorScheme
 import ui.feice.mochi.theme.MochiTheme
@@ -175,24 +196,152 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolea
     }
 }
 
+/** 全应用统一的边到边渐进模糊悬浮顶栏容器：内容从顶部模糊栏与底部玻璃栏后方完整穿出。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FloatingBarViewport(
+    offset: () -> Int,
+    header: @Composable ColumnScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    body: @Composable (Dp) -> Unit
+) {
+    val density = LocalDensity.current
+    val color = MaterialTheme.colorScheme.background
+    val safe = WindowInsets.safeDrawing
+    val top = safe.asPaddingValues().calculateTopPadding()
+    var headerHeight by remember(density) { mutableStateOf(52.dp) }
+    val inset = top + headerHeight
+    val blur = Build.VERSION.SDK_INT >= 31
+
+    @Composable
+    fun ContentLayer() {
+        val material = if (blur) Modifier.mochiProgressiveBlur(MochiFadeEdges(top = inset + 20.dp), 20.dp) else Modifier
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val height = inset.toPx()
+                    val feather = 18.dp.toPx()
+                    val reach = height + feather
+                    val fade = Brush.verticalGradient(
+                        0f to color.copy(alpha = if (blur) .89f else 1f),
+                        (height - 16.dp.toPx()).coerceAtLeast(0f) / reach to color.copy(alpha = if (blur) .69f else .99f),
+                        height / reach to color.copy(alpha = .44f),
+                        1f to color.copy(alpha = 0f),
+                        endY = reach
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        val pixels = offset()
+                        if (pixels > 0) {
+                            drawRect(fade, size = size.copy(height = reach), alpha = (pixels / feather).coerceAtMost(1f))
+                        }
+                    }
+                }
+                .then(material),
+            contentAlignment = Alignment.TopCenter
+        ) { body(inset) }
+    }
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        if (onRefresh != null) {
+            val refresh = rememberPullToRefreshState()
+            PullToRefreshBox(
+                refreshing,
+                onRefresh,
+                Modifier.fillMaxSize(),
+                state = refresh,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = inset),
+                        isRefreshing = refreshing,
+                        state = refresh
+                    )
+                }
+            ) { ContentLayer() }
+        } else {
+            ContentLayer()
+        }
+        // 顶栏空隙也参与命中，防止点到背后滚过的内容。
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = top)
+                .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            content = header
+        )
+    }
+}
+
 /** 一级页面共用标题基线。标题和尾部操作各自保留独立触控区。 */
 @Composable
 internal fun PageBar(
     title: String,
     modifier: Modifier = Modifier,
+    minHeight: Dp = 52.dp,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
-    PageBar(modifier, leading = {
+    PageBar(modifier, minHeight = minHeight, leading = {
         Text(title, Modifier.weight(1f, fill = false).semantics { heading() },
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }, actions = actions)
+}
+
+/** 二级页面共用悬浮顶栏，与 MonthBar / PageBar 保持一致高度、字阶与留白。 */
+@Composable
+internal fun SubPageBar(
+    title: String,
+    back: () -> Unit,
+    modifier: Modifier = Modifier,
+    backLabel: String = "返回",
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    PageBar(
+        modifier = modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp),
+        minHeight = 52.dp,
+        leading = {
+            Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
+                ActionIcon(back) { Icon(Icons.Left, backLabel, Modifier.size(20.dp)) }
+                Column(Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
+                    Text(
+                        title,
+                        Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            subtitle,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        actions = actions
+    )
 }
 
 @Composable
 internal fun PageBar(
     modifier: Modifier,
-    minHeight: androidx.compose.ui.unit.Dp = 60.dp,
+    minHeight: Dp = 52.dp,
     leading: @Composable RowScope.() -> Unit,
     actions: @Composable RowScope.() -> Unit
 ) {

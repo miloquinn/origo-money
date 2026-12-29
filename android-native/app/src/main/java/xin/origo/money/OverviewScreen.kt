@@ -318,53 +318,19 @@ private fun BookDialog(model: MoneyModel, p: BookPicker) {
 }
 
 /** 列表从浮动标题下穿过。搜索和筛选变高时，首项和刷新指示器同步让位。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MonthViewport(
     model: MoneyModel,
     offset: () -> Int,
     header: @Composable ColumnScope.() -> Unit,
     body: @Composable (Dp) -> Unit
-) {
-    val density = LocalDensity.current
-    val color = MaterialTheme.colorScheme.background
-    val refresh = rememberPullToRefreshState()
-    // 背景与模糊一直画到屏幕顶边。仅标题、首项和刷新指示器避开系统栏与开孔。
-    val safe = WindowInsets.safeDrawing
-    val top = safe.asPaddingValues().calculateTopPadding()
-    var headerHeight by remember(density) { mutableStateOf(52.dp) }
-    val inset = top + headerHeight
-    val blur = android.os.Build.VERSION.SDK_INT >= 31
-    Box(Modifier.fillMaxSize().windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal)), contentAlignment = Alignment.TopCenter) {
-        PullToRefreshBox(model.syncing, { model.manualRefresh() }, Modifier.fillMaxSize(), state = refresh, indicator = {
-            PullToRefreshDefaults.Indicator(modifier = Modifier.align(Alignment.TopCenter).padding(top = inset),
-                isRefreshing = model.syncing, state = refresh)
-        }) {
-            val material = if (blur) Modifier.mochiProgressiveBlur(MochiFadeEdges(top = inset + 20.dp), 20.dp) else Modifier
-            Box(Modifier.fillMaxSize().drawWithCache {
-                val height = inset.toPx()
-                val feather = 18.dp.toPx()
-                val reach = height + feather
-                val fade = Brush.verticalGradient(
-                    0f to color.copy(alpha = if (blur) .89f else 1f),
-                    (height - 16.dp.toPx()) / reach to color.copy(alpha = if (blur) .69f else .99f),
-                    height / reach to color.copy(alpha = .44f),
-                    1f to color.copy(alpha = 0f), endY = reach)
-                onDrawWithContent {
-                    drawContent()
-                    val pixels = offset()
-                    if (pixels > 0) drawRect(fade, size = size.copy(height = reach),
-                        alpha = (pixels / feather).coerceAtMost(1f))
-                }
-            }.then(material), contentAlignment = Alignment.TopCenter) { body(inset) }
-        }
-        // 顶栏空隙也参与命中，防止点到背后的流水。
-        Column(Modifier.fillMaxWidth().padding(top = top)
-            .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
-            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
-            horizontalAlignment = Alignment.CenterHorizontally, content = header)
-    }
-}
+) = FloatingBarViewport(
+    offset = offset,
+    header = header,
+    refreshing = model.syncing,
+    onRefresh = { model.manualRefresh() },
+    body = body
+)
 
 /** 总览与明细固定一行。账期和两侧按钮先量，长账本名使用剩余空间。 */
 @Composable

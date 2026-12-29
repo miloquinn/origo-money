@@ -162,26 +162,24 @@ fun YearScreen(model: MoneyModel, padding: PaddingValues, year: Int, choose: (In
     val sum = remember(list) { Summary(list) }
     val months = remember(list) { list.groupBy { it.fields.month }.let { g -> List(12) { i -> "$key-${(i + 1).toString().padStart(2, '0')}".let { MonthStat(it, g[it].orEmpty()) } } } }
     val pending = months.sumOf { it.pending }
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        YearBar(model, year, choose, back)
-        PullToRefreshBox(model.syncing, { model.manualRefresh() }, Modifier.weight(1f)) {
-            BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
-                val wide = maxWidth >= 720.dp
-                Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 8.dp).padding(padding), verticalArrangement = Arrangement.spacedBy(30.dp)) {
-                    model.stale?.let { Notice(it, action = "重试") { model.manualRefresh() } }
-                    if (list.isEmpty()) {
-                        Empty("${key}年没有流水", "可以切换到其他年份查看。") {}
-                        return@Column
-                    }
-                    Hero(list, "全年净支出", remember(model.entries, year) { model.entries.yearComparison(year) } ?: "共 ${sum.count} 笔")
-                    if (pending > 0) PendingCard(pending) { model.drillYear(key, Filter(pending = true)) }
-                    YearMonths(model, year, months)
-                    val categories = @Composable { Categories(list, "这一年没有支出或退款。") { model.drillYear(key, Filter(category = it)) } }
-                    if (wide) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) { Box(Modifier.weight(1f)) { categories() }; Box(Modifier.weight(1f)) { YearChannels(model, key, list) } }
-                        Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) { Box(Modifier.weight(1f)) { Largest(model, list) }; Box(Modifier.weight(1f)) { Breakdown(list) } }
-                    } else { categories(); YearChannels(model, key, list); Largest(model, list); Breakdown(list) }
+    val scroll = rememberScrollState()
+    MonthViewport(model, { scroll.value }, { YearBar(model, year, choose, back) }) { inset ->
+        BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
+            val wide = maxWidth >= 720.dp
+            Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().verticalScroll(scroll).padding(top = inset + 8.dp).padding(horizontal = 20.dp).padding(padding), verticalArrangement = Arrangement.spacedBy(30.dp)) {
+                model.stale?.let { Notice(it, action = "重试") { model.manualRefresh() } }
+                if (list.isEmpty()) {
+                    Empty("${key}年没有流水", "可以切换到其他年份查看。") {}
+                    return@Column
                 }
+                Hero(list, "全年净支出", remember(model.entries, year) { model.entries.yearComparison(year) } ?: "共 ${sum.count} 笔")
+                if (pending > 0) PendingCard(pending) { model.drillYear(key, Filter(pending = true)) }
+                YearMonths(model, year, months)
+                val categories = @Composable { Categories(list, "这一年没有支出或退款。") { model.drillYear(key, Filter(category = it)) } }
+                if (wide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) { Box(Modifier.weight(1f)) { categories() }; Box(Modifier.weight(1f)) { YearChannels(model, key, list) } }
+                    Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) { Box(Modifier.weight(1f)) { Largest(model, list) }; Box(Modifier.weight(1f)) { Breakdown(list) } }
+                } else { categories(); YearChannels(model, key, list); Largest(model, list); Breakdown(list) }
             }
         }
     }
@@ -192,14 +190,14 @@ private fun YearBar(model: MoneyModel, year: Int, choose: (Int) -> Unit, back: (
     val c = MaterialTheme.colorScheme
     val last = model.lastMonth.take(4).toInt()
     val first = remember(model.entries) { model.entries.minOfOrNull { it.fields.month }?.take(4)?.toInt() ?: last }.coerceAtMost(last)
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        ActionIcon(back) { Icon(Icons.Left, "返回总览") }
-        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-            YearMenu("${year}年账单", year, first, last, Serif.copy(fontSize = 20.sp), choose = choose)
-            Text(model.book.name, Modifier.padding(start = 16.dp, top = 2.dp), fontSize = 13.sp, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(Modifier.widthIn(max = 1080.dp).fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        ActionIcon(back) { Icon(Icons.Left, "返回总览", Modifier.size(20.dp)) }
+        Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+            YearMenu("${year}年账单", year, first, last, MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold), choose = choose)
+            Text(model.book.name, Modifier.padding(start = 16.dp), fontSize = 12.sp, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        ActionIcon({ choose(year - 1) }, enabled = year > first) { Icon(Icons.Left, "上一年") }
-        ActionIcon({ choose(year + 1) }, enabled = year < last) { Icon(Icons.Right, "下一年") }
+        ActionIcon({ choose(year - 1) }, enabled = year > first) { Icon(Icons.Left, "上一年", Modifier.size(18.dp)) }
+        ActionIcon({ choose(year + 1) }, enabled = year < last) { Icon(Icons.Right, "下一年", Modifier.size(18.dp)) }
     }
 }
 

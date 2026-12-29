@@ -111,16 +111,6 @@ fun ServerEntry(model: MoneyModel, enabled: Boolean) {
 }
 
 internal val MoneyModel.serverKind get() = if (official) "官方" else "自建"
-/** 设置里的元知 AI 页。 */
-@Composable
-fun AiSettings(model: MoneyModel) {
-    if (!model.origoUser) return
-    SettingGroup {
-        SettingRow("状态", Icons.Connection, value = "可用")
-        SettingRow("打开对话", Icons.Chat) { model.page = Page.Chat }
-    }
-    SettingNote("元知 AI 会计入用量并保存对话。")
-}
 
 /** 设置里的服务器页。 */
 @Composable
@@ -130,5 +120,5 @@ fun ServerSettings(model: MoneyModel) {
         SettingRow("地址", Icons.Address, note = model.serverLabel, copyable = true)
     }
     SettingNote("退出登录后可切换服务器，账本不会自动迁移。")
-    if (!model.official) SettingNote("如需使用 AI，请在对话页顶部选择自定义模型，填写自己的 API 地址、模型名和 Key。")
+    if (!model.official) SettingNote("自建站请在「设置 → AI 模型」添加自己的 OpenAI 兼容 API（支持视觉模型）。")
 }

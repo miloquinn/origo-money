@@ -1,0 +1,129 @@
+package xin.origo.money
+
+import java.text.Normalizer
+
+/** 支持无障碍纯视觉快捷识图的支付与消费应用列表。 */
+enum class PaymentApp(
+    val id: String,
+    val label: String,
+    val packages: Set<String>
+) {
+    Wechat("wechat", "微信", setOf("com.tencent.mm")),
+    Alipay("alipay", "支付宝", setOf("com.eg.android.AlipayGphone")),
+    Meituan("meituan", "美团", setOf("com.sankuai.meituan")),
+    Jd("jd", "京东", setOf("com.jingdong.app.mall", "com.jd.jrapp")),
+    Taobao("taobao", "淘宝", setOf("com.taobao.taobao")),
+    Douyin("douyin", "抖音", setOf("com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite")),
+    Pinduoduo("pinduoduo", "拼多多", setOf("com.xunmeng.pinduoduo")),
+    Unionpay("unionpay", "云闪付", setOf("com.unionpay"));
+
+    companion object {
+        fun fromPackage(pkg: String): PaymentApp? = entries.firstOrNull { pkg in it.packages }
+    }
+}
+
+/** 轻量级窗口类名白名单：仅用于判断是否切入已知付款结果页，不做任何屏幕文字抓取或正则解析。 */
+object PaymentWindowHint {
+    private val WECHAT_RESULT_CLASSES = listOf(
+        "WalletPaidOrderUI",
+        "WalletOrderInfoNewUI",
+        "WalletOrderInfoOldUI",
+        "WalletOrderInfoUI",
+        "RemittanceResultNewUI",
+        "RemittanceResultUI",
+        "RemittanceDetailUI",
+        "MallTransactionDetailUI",
+        "LuckyMoneyDetailUI"
+    )
+
+    private val ALIPAY_RESULT_CLASSES = listOf(
+        "PayResultActivity",
+        "MspResultActivity",
+        "BillDetailActivity",
+        "TradeResultActivity",
+        "PaymentResultActivity",
+        "CashierResultActivity",
+        "TransferResultActivity"
+    )
+
+    private val GENERIC_RESULT_HINTS = listOf(
+        "PayResult",
+        "PaymentResult",
+        "PaySuccess",
+        "OrderPayResult",
+        "TradeSuccess",
+        "BillDetail"
+    )
+
+    fun isPaymentResultWindow(app: PaymentApp, className: String): Boolean {
+        if (className.isBlank()) return false
+        return when (app) {
+            PaymentApp.Wechat -> WECHAT_RESULT_CLASSES.any { className.contains(it, ignoreCase = true) }
+            PaymentApp.Alipay -> ALIPAY_RESULT_CLASSES.any { className.contains(it, ignoreCase = true) }
+            else -> GENERIC_RESULT_HINTS.any { className.contains(it, ignoreCase = true) }
+        }
+    }
+}
+
+/** 支付通知前置隐私门禁：只放行官方支付通知与可选银行动账短信，绝不向 AI 发送普通聊天或验证码。 */
+object NotificationGate {
+    val SMS_PACKAGES = setOf(
+        "com.android.mms",
+        "com.google.android.apps.messaging",
+        "com.oplus.mms",
+        "com.coloros.mms"
+    )
+
+    private val WECHAT_EXACT_TITLES = setOf("微信支付", "服务通知", "微信支付凭证")
+    private val WECHAT_SUMMARY_PREFIX = Regex("""^(?:\[\d+条]\s*)?(?:微信支付|服务通知)\s*[:：]""")
+    private val APP_OFFICIAL_TITLES = mapOf(
+        PaymentApp.Alipay to Regex("支付宝|付款|支付|账单|交易|动账|花呗|余额宝|网商|退款|转账|扣款|通知|消息助手"),
+        PaymentApp.Douyin to Regex("抖音支付|抖音月付|抖音商城|交易|付款|支付|扣款|退款|订单|账单"),
+        PaymentApp.Taobao to Regex("淘宝|天猫|交易|付款|支付|扣款|退款|订单|账单"),
+        PaymentApp.Pinduoduo to Regex("拼多多|多多钱包|多多支付|交易|付款|支付|扣款|退款|订单"),
+        PaymentApp.Jd to Regex("京东|白条|交易|付款|支付|扣款|退款|订单|账单"),
+        PaymentApp.Meituan to Regex("美团|美团支付|交易|付款|支付|扣款|退款|订单|账单")
+    )
+    private val BLOCK_PRIVACY_OR_NOISE = Regex(
+        "验证码|校验码|动态密码|动态口令|动态码|口令|确认码|安全码|授权码|短信密码|交易密码|登录密码|请勿泄露|切勿告知|请勿向他人泄露|" +
+            "(?i)\\b(?:otp|cvv|passcode|verification\\s*code)\\b|" +
+            "待支付|待付款|未支付|未付款|支付失败|付款失败|扣款失败|交易失败|消费失败|余额不足|账单已出|还款提醒|广告|满减|优惠券|抵用券|领红包|红包雨|促销|限时|点击领取|抽奖|签到"
+    )
+    private val PAYMENT_SIGNAL = Regex("微信支付凭证|支付成功|付款成功|已支付|已付款|扣款成功|免密扣款|自动扣款|消费|支出|转账|退款|退回|付款|支付")
+
+    fun normalize(raw: String): String = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+
+    fun isSupportedPackage(pkg: String, includeSms: Boolean): Boolean =
+        PaymentApp.fromPackage(pkg) != null || (includeSms && pkg in SMS_PACKAGES)
+
+    /** 微信通知前置按标题拦截，绝不读取普通好友或群聊正文。 */
+    fun isWechatTitleAllowed(titleRaw: String): Boolean {
+        val title = normalize(titleRaw)
+        return title in WECHAT_EXACT_TITLES || title == "微信"
+    }
+
+    /** 检查是否值得交由 AI 解析的支付通知（通过隐私门禁 + 含明确支付信号）。 */
+    fun shouldSendToAI(pkg: String, titleRaw: String, bodyRaw: String, includeSms: Boolean): Boolean {
+        val isSms = pkg in SMS_PACKAGES
+        if (isSms && !includeSms) return false
+        val app = PaymentApp.fromPackage(pkg)
+        if (app == null && !isSms) return false
+
+        val title = normalize(titleRaw)
+        val body = normalize(bodyRaw)
+        if (title.isBlank() && body.isBlank()) return false
+
+        if (app == PaymentApp.Wechat) {
+            val allowed = title in WECHAT_EXACT_TITLES ||
+                (title == "微信" && !body.contains('\n') && WECHAT_SUMMARY_PREFIX.containsMatchIn(body))
+            if (!allowed) return false
+        } else if (app != null) {
+            val titleRule = APP_OFFICIAL_TITLES[app]
+            if (titleRule != null && !titleRule.containsMatchIn(title)) return false
+        }
+
+        val combined = "$title\n$body"
+        if (BLOCK_PRIVACY_OR_NOISE.containsMatchIn(combined)) return false
+        return PAYMENT_SIGNAL.containsMatchIn(combined)
+    }
+}

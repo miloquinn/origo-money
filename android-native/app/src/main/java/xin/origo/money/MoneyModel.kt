@@ -91,6 +91,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         tokens.write(null)
         check(prefs.edit().putString("server",root).commit()){"无法保存地址"}
         session++; pendingBill=null; pendingScreenshot=null
+        AISettingsStore.recordActiveAccount(app, null, null, false)
         AutoBookkeeping.onSessionChanged(app)
         serverAddress=root;tokens=tokenStore(root);tokens.write(null);api=Api(tokens,root+"/api",installs.of(root));phase=Phase.Login("")
     }
@@ -111,9 +112,12 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     var filter by mutableStateOf(Filter())
     var chatSession by mutableStateOf(ChatSession()); private set
     private fun discardChat(){
-        chatSession.clear();chatSession.dropPhoto();chatSession.config=null
+        chatSession.clear();chatSession.dropPhoto();chatSession.settings=null
         chatSession=ChatSession()
     }
+    var quickCapture by mutableStateOf<QuickCaptureSession?>(null)
+    var aiSettingsVersion by mutableIntStateOf(0)
+    private var loadingScreenshot = false
     var editor by mutableStateOf<Editor?>(null)
     var toast by mutableStateOf<String?>(null)
     var appearance by mutableIntStateOf(prefs.getInt("appearance", 0)); private set
@@ -184,6 +188,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
                 val found = api.session()
                 if (ticket != session) return@launch
                 user = found
+                AISettingsStore.recordActiveAccount(app, serverAddress, found.id, official && found.origo)
             } catch (e: ApiError) {
                 if (ticket == session) fail(e)
                 return@launch
@@ -280,6 +285,10 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     /** 账号之间不共用任何状态。递增的序号让仍在途中的旧响应全部作废。 */
     private fun wipe() {
         discardChat()
+        quickCapture?.cancel()
+        quickCapture = null
+        loadingScreenshot = false
+        AISettingsStore.recordActiveAccount(app, null, null, false)
         AutoBookkeeping.onSessionChanged(app)
         session++; generation++; accountJob++; booksJob++; iconsJob++; icons = emptyMap()
         newest = null; syncing = false
@@ -378,6 +387,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         tokens.write(auth.token)
         AutoBookkeeping.markSessionPresent(true)
         user = auth.user; recoveryCode = auth.recoveryCode
+        AISettingsStore.recordActiveAccount(app, serverAddress, auth.user.id, official && auth.user.origo)
         registerAutoBookkeepingHooks()
         viewModelScope.launch { refresh() }
     }
@@ -592,6 +602,27 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val draft = AutoBookkeeping.consumeDraft() ?: return
+        val existingId = draft.existingEntryId
+        if (existingId != null) {
+            if (book.id != Book.Personal.id) {
+                toast = "这笔已自动记入个人账本，请切换到个人账本查看修改"
+                return
+            }
+            val existing = entries.firstOrNull { it.id == existingId }
+            if (existing != null) {
+                editor = Editor(this, existing)
+                return
+            }
+            val ticket = session
+            viewModelScope.launch {
+                refresh()
+                if (ticket != session || book.id != Book.Personal.id || editor != null) return@launch
+                val refreshed = entries.firstOrNull { it.id == existingId }
+                if (refreshed != null) editor = Editor(this@MoneyModel, refreshed)
+                else toast = "已自动记入个人账本，请在明细中查看修改"
+            }
+            return
+        }
         editor = Editor(this, null).apply {
             kind = draft.kind
             amount = Money.input(draft.cents)
@@ -604,20 +635,54 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         if (book.id != Book.Personal.id) toast = "当前为${book.name}，保存前请确认账本"
     }
 
+    fun startQuickCapture(session: QuickCaptureSession) = session.ensureStarted(this, viewModelScope)
+    fun retryQuickCapture(session: QuickCaptureSession) = session.retry(this, viewModelScope)
+    fun saveQuickCaptureDraft(
+        session: QuickCaptureSession,
+        draft: ChatDraft,
+        result: VisionCaptureResult,
+        savedSoFar: Set<String>,
+        confirmation: String? = null
+    ) = session.saveOne(this, viewModelScope, draft, result, savedSoFar, confirmation)
+    fun closeQuickCapture() {
+        quickCapture?.cancel()
+        quickCapture = null
+    }
+
+    fun openVisionInChat(jpeg: ByteArray, thumb: android.graphics.Bitmap) {
+        page = Page.Chat
+        chatSession.attachPrepared(jpeg, thumb)
+    }
+
     fun openScreenshot(uri: Uri) {
         when (phase) {
             Phase.Boot -> if (pendingBill == null && pendingScreenshot == null) pendingScreenshot = uri
             is Phase.Login -> phase = Phase.Login("请登录后重新分享截图")
             is Phase.Failed -> pendingScreenshot = null
             Phase.Ready -> {
-                val chat = chatSession
-                if (editor != null || picker != null || form != null || page == Page.Import ||
-                    chat.loadingPhoto || chat.photo != null || chat.sending || chat.text.text.isNotBlank()) {
+                if (loadingScreenshot || editor != null || picker != null || form != null || page == Page.Import || quickCapture != null) {
                     toast = "请先处理当前内容，再分享截图"
                     return
                 }
-                page = Page.Chat
-                chat.load(this, getApplication<Application>().contentResolver, uri, shared = true)
+                loadingScreenshot = true
+                val ticket = session
+                val resolver = getApplication<Application>().contentResolver
+                viewModelScope.launch {
+                    try {
+                        val prepared = withContext(Dispatchers.IO) { VisionImageCoder.prepareJPEG(resolver, uri) }
+                        if (ticket != session || phase != Phase.Ready || editor != null || picker != null || form != null || page == Page.Import || quickCapture != null) {
+                            prepared?.second?.recycle()
+                            return@launch
+                        }
+                        if (prepared != null) {
+                            quickCapture = QuickCaptureSession(prepared.first, prepared.second)
+                        } else {
+                            toast = "没有读出这张截图，请重新分享"
+                        }
+                    } finally {
+                        loadingScreenshot = false
+                    }
+                }
             }
         }
     }

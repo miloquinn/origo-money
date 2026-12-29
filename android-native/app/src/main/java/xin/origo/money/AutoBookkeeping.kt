@@ -27,6 +27,8 @@ import java.util.UUID
 object AutoBookkeepingPrefs {
     private const val FILE = "auto_bookkeeping"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_AUTO_CAPTURE = "auto_capture"
+    private const val KEY_FLOATING_TRIGGER = "floating_trigger"
     private const val KEY_APPS = "apps"
     private const val KEY_SMS = "sms_debit"
 
@@ -37,6 +39,22 @@ object AutoBookkeepingPrefs {
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
         if (!enabled) AutoBookkeeping.onDisabled(context)
+        else AutoBookkeeping.activeService?.refreshTriggerVisibility()
+    }
+
+    /** 支付结果页自动截屏识图，默认开启（可按需关闭，仅用磁贴或侧边浮标）。 */
+    fun isAutoCaptureEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_AUTO_CAPTURE, true)
+
+    fun setAutoCaptureEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_CAPTURE, enabled).apply()
+    }
+
+    /** 支付应用边缘轻浮标：点一下立刻截屏交视觉 AI，离开支付应用自动隐藏。 */
+    fun isFloatingTriggerEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_FLOATING_TRIGGER, true)
+
+    fun setFloatingTriggerEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FLOATING_TRIGGER, enabled).apply()
+        AutoBookkeeping.activeService?.refreshTriggerVisibility()
     }
 
     fun enabledApps(context: Context): Set<PaymentApp> {
@@ -50,6 +68,7 @@ object AutoBookkeepingPrefs {
         val next = enabledApps(context).mapTo(mutableSetOf()) { it.id }
         if (enabled) next += app.id else next -= app.id
         prefs(context).edit().putStringSet(KEY_APPS, next).apply()
+        AutoBookkeeping.activeService?.refreshTriggerVisibility()
     }
 
     /** 银行动账短信默认关闭，需用户显式开启。 */
@@ -69,6 +88,7 @@ data class AutoDraft(
     val time: String,
     val note: String,
     val requestId: String = UUID.randomUUID().toString(),
+    val existingEntryId: Long? = null,
     val createdAtElapsed: Long = SystemClock.elapsedRealtime(),
     val ttlMs: Long = 120_000L
 ) {
@@ -76,10 +96,18 @@ data class AutoDraft(
         nowElapsed - createdAtElapsed <= ttlMs
 }
 
+data class BackgroundAIContext(
+    val api: Api,
+    val settings: AIModelSettings,
+    val origoUser: Boolean
+)
+
 enum class DetectionChannel { SCREEN, NOTIF }
+enum class ExternalOverlayOutcome { SHOWN, COOLDOWN_SKIPPED, UNAVAILABLE }
 
 object AutoBookkeeping {
     const val EXTRA_AUTO_DRAFT = "xin.origo.money.extra.AUTO_DRAFT"
+    const val EXTRA_OPEN_AUTO_SETTINGS = "xin.origo.money.extra.OPEN_AUTO_SETTINGS"
     private const val OVERLAY_DRAFT_TTL_MS = 120_000L
     private const val NOTIF_DRAFT_TTL_MS = 15 * 60_000L
     private const val CROSS_CHANNEL_DEDUP_MS = 90_000L
@@ -129,7 +157,6 @@ object AutoBookkeeping {
 
     private data class DetectionRecord(val source: DetectionChannel, val expiresAt: Long)
 
-    /** 无障碍与通知监听共用短期去重表（仅抑制对端通道重复，不拦截同通道连续不同商户同额交易）。 */
     private val recentDetections = LinkedHashMap<String, DetectionRecord>()
 
     private fun onMain(block: () -> Unit) {
@@ -180,7 +207,6 @@ object AutoBookkeeping {
         return root to storeName
     }
 
-    /** 轻量检查是否已保存会话，避免在无障碍/通知回调里反复触发 KeyStore 解密和同步落盘。 */
     fun hasSessionHint(context: Context): Boolean {
         sessionPresentHint?.let { return it }
         val (_, storeName) = serverAndStoreName(context)
@@ -193,7 +219,7 @@ object AutoBookkeeping {
         sessionPresentHint = present
     }
 
-    /** 仅在 IO 线程中调用：构造 Api 与读取加密凭据。 */
+    /** 仅在 IO 线程中调用：构造当前账号的 Api。 */
     fun sessionApi(context: Context): Pair<TokenStore, Api>? {
         val app = context.applicationContext
         val (root, storeName) = serverAndStoreName(app)
@@ -204,6 +230,28 @@ object AutoBookkeeping {
         }
         sessionPresentHint = true
         return tokens to Api(tokens, "$root/api", InstallIds(app).of(root))
+    }
+
+    /** 仅在 IO 线程中调用：获取当前账号的 Api 与加密 AI 模型配置（供无障碍与通知后台识图使用）。 */
+    suspend fun backgroundAiContext(context: Context, epoch: Long): BackgroundAIContext? {
+        if (epoch != sessionEpoch) return null
+        val app = context.applicationContext
+        val (root, _) = serverAndStoreName(app)
+        val (_, api) = sessionApi(app) ?: return null
+        if (epoch != sessionEpoch) return null
+        val standard = BuildConfig.API.removeSuffix("/api")
+        val scope = AISettingsStore.activeUserScope(app, root) ?: run {
+            val u = runCatching { api.session() }.getOrNull() ?: return null
+            if (epoch != sessionEpoch) return null
+            val isOrigo = root == standard && u.origo
+            AISettingsStore.recordActiveAccount(app, root, u.id, isOrigo)
+            u.id to isOrigo
+        }
+        if (epoch != sessionEpoch) return null
+        val origoUser = root == standard && scope.second
+        val settings = AISettingsStore.load(app, root, scope.first, origoUser)
+        if (epoch != sessionEpoch) return null
+        return BackgroundAIContext(api = api, settings = settings, origoUser = origoUser)
     }
 
     fun appearance(context: Context): Int =
@@ -238,29 +286,64 @@ object AutoBookkeeping {
         Build.VERSION.SDK_INT < 33 ||
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun presentFromNotification(context: Context, parsed: ParsedPayment, sourceLabel: String) {
-        if (!AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context)) return
-        if (isRecentlyDetectedByOther(DetectionChannel.NOTIF, parsed.dedupKind, parsed.dedupCents)) {
-            recordDiagnostic(sourceLabel, "已由屏幕识别捕获，跳过重复")
-            return
-        }
-        val epoch = sessionEpoch
-        val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-        val service = activeService
-        if (service != null && !locked && service.presentExternal(parsed, epoch)) {
-            markDetected(DetectionChannel.NOTIF, parsed.dedupKind, parsed.dedupCents)
-            recordDiagnostic(sourceLabel, "通知已弹出确认卡片")
-            return
-        }
-        if (postFallbackNotification(context, parsed, locked)) {
-            markDetected(DetectionChannel.NOTIF, parsed.dedupKind, parsed.dedupCents)
-            recordDiagnostic(sourceLabel, "已发记账提醒通知")
-        } else {
-            recordDiagnostic(sourceLabel, "缺少通知权限，未弹出提醒")
-        }
+    /** 下拉快捷磁贴点击触发：自动收起控制中心后截屏并交视觉 AI 识图。 */
+    fun requestManualVisionCapture(context: Context): Boolean {
+        val service = activeService ?: return false
+        service.triggerFromQuickTile()
+        return true
     }
 
-    private fun postFallbackNotification(context: Context, parsed: ParsedPayment, locked: Boolean): Boolean {
+    fun presentVisionResultFromNotification(
+        context: Context,
+        result: VisionCaptureResult,
+        autoRecord: Boolean,
+        sourceLabel: String,
+        epoch: Long
+    ) {
+        if (!AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context)) return
+        if (epoch != sessionEpoch) return
+        val primary = result.drafts.firstOrNull() ?: return
+        val cents = Money.parse(primary.amount) ?: return
+        val kind = if (primary.kind == "receivable") Kind.Transfer else Kind.of(primary.kind)
+        if (isRecentlyDetectedByOther(DetectionChannel.NOTIF, kind, cents)) {
+            recordDiagnostic(sourceLabel, "已由视觉截屏捕获，跳过重复")
+            return
+        }
+        val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        val service = activeService
+        fun fallbackNotify() {
+            if (epoch != sessionEpoch || !AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context)) return
+            val lockedNow = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+            if (postFallbackNotification(context, primary, kind, cents, lockedNow)) {
+                markDetected(DetectionChannel.NOTIF, kind, cents)
+                recordDiagnostic(sourceLabel, "已发记账提醒通知")
+            } else {
+                recordDiagnostic(sourceLabel, "缺少通知权限，未弹出提醒")
+            }
+        }
+        if (service != null && !locked) {
+            service.presentExternalVision(result, autoRecord, epoch) { outcome ->
+                when (outcome) {
+                    ExternalOverlayOutcome.SHOWN -> {
+                        markDetected(DetectionChannel.NOTIF, kind, cents)
+                        recordDiagnostic(sourceLabel, "通知 AI 已弹出确认卡片")
+                    }
+                    ExternalOverlayOutcome.COOLDOWN_SKIPPED -> Unit
+                    ExternalOverlayOutcome.UNAVAILABLE -> fallbackNotify()
+                }
+            }
+            return
+        }
+        fallbackNotify()
+    }
+
+    private fun postFallbackNotification(
+        context: Context,
+        draft: ChatDraft,
+        kind: Kind,
+        cents: Long,
+        locked: Boolean
+    ): Boolean {
         val app = context.applicationContext
         if (!hasPostNotificationsPermission(app)) return false
         val nm = app.getSystemService(NotificationManager::class.java) ?: return false
@@ -272,8 +355,8 @@ object AutoBookkeeping {
                 }
             )
         }
-        val draft = toDraft(parsed, ttlMs = NOTIF_DRAFT_TTL_MS)
-        handoffDraft(draft)
+        val autoDraft = draftToAutoDraft(draft, ttlMs = NOTIF_DRAFT_TTL_MS)
+        handoffDraft(autoDraft)
         val intent = Intent(app, RootActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_AUTO_DRAFT, true)
@@ -283,12 +366,6 @@ object AutoBookkeeping {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val kindLabel = when (parsed) {
-            is ParsedPayment.Expense -> "支出"
-            is ParsedPayment.Transfer -> "转账"
-            is ParsedPayment.Refund, is ParsedPayment.RefundDetail -> "退款"
-        }
-        // 锁屏与外设脱敏版，避免在锁屏或手表上直接露出金额和商户。
         val publicNotification = Notification.Builder(app, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_coin)
             .setContentTitle("检测到一笔新交易")
@@ -297,8 +374,8 @@ object AutoBookkeeping {
             .build()
         val builder = Notification.Builder(app, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_coin)
-            .setContentTitle(if (locked) "检测到一笔新交易" else "记一笔 · ${Money.full(parsed.dedupCents)}（$kindLabel）")
-            .setContentText(if (locked) "解锁后点按打开记元核对" else "${parsed.merchant} · 点按打开记元核对")
+            .setContentTitle(if (locked) "检测到一笔新交易" else "记一笔 · ${Money.full(cents)}（${kind.label}）")
+            .setContentText(if (locked) "解锁后点按打开记元核对" else "${draft.merchant} · 点按打开记元核对")
             .setAutoCancel(true)
             .setLocalOnly(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -308,54 +385,29 @@ object AutoBookkeeping {
         return runCatching { nm.notify(NOTIF_ID, builder.build()) }.isSuccess
     }
 
-    fun toDraft(
-        parsed: ParsedPayment,
+    fun draftToAutoDraft(
+        draft: ChatDraft,
         overrideCategory: String? = null,
-        requestId: String = UUID.randomUUID().toString(),
+        existingEntryId: Long? = null,
         ttlMs: Long = OVERLAY_DRAFT_TTL_MS
-    ): AutoDraft =
-        when (parsed) {
-            is ParsedPayment.Expense -> AutoDraft(
-                kind = Kind.Expense,
-                cents = parsed.cents,
-                merchant = parsed.merchant,
-                category = overrideCategory ?: parsed.category,
-                time = parsed.time,
-                note = parsed.note,
-                requestId = requestId,
-                ttlMs = ttlMs
-            )
-            is ParsedPayment.Transfer -> AutoDraft(
-                kind = Kind.Transfer,
-                cents = parsed.cents,
-                merchant = parsed.merchant,
-                category = overrideCategory ?: parsed.category,
-                time = parsed.time,
-                note = parsed.note,
-                requestId = requestId,
-                ttlMs = ttlMs
-            )
-            is ParsedPayment.Refund -> AutoDraft(
-                kind = Kind.Refund,
-                cents = parsed.cents,
-                merchant = parsed.merchant,
-                category = "退款",
-                time = parsed.time,
-                note = parsed.note,
-                requestId = requestId,
-                ttlMs = ttlMs
-            )
-            is ParsedPayment.RefundDetail -> AutoDraft(
-                kind = Kind.Refund,
-                cents = parsed.refundedCents,
-                merchant = parsed.merchant,
-                category = "退款",
-                time = parsed.refundTime,
-                note = listOf("退款详情", parsed.channel).filter { it.isNotBlank() }.joinToString(" · "),
-                requestId = requestId,
-                ttlMs = ttlMs
-            )
-        }
+    ): AutoDraft {
+        val receivable = draft.kind == "receivable"
+        val kind = if (receivable) Kind.Transfer else Kind.of(draft.kind)
+        val cents = Money.parse(draft.amount) ?: 0L
+        val time = runCatching { Day.text(Day.parse(draft.date.replace(' ', 'T'))) }.getOrElse { Day.text(Day.now()) }
+        val note = (if (receivable) DUE_MARK else "") + draft.note.trim()
+        return AutoDraft(
+            kind = kind,
+            cents = cents,
+            merchant = draft.merchant.trim(),
+            category = overrideCategory ?: draft.category.trim().ifEmpty { "其他" },
+            time = time,
+            note = note.take(500),
+            requestId = draft.requestId,
+            existingEntryId = existingEntryId,
+            ttlMs = ttlMs
+        )
+    }
 
     fun handoffDraft(draft: AutoDraft) {
         pendingDraft = draft
@@ -375,13 +427,12 @@ object AutoBookkeeping {
         activeService?.dismissImmediate()
     }
 
-    fun showPreviewOverlay(): Boolean {
+    fun showPreviewOverlay(origoUser: Boolean = false): Boolean {
         val service = activeService ?: return false
-        service.showPreview()
+        service.showPreview(origoUser)
         return true
     }
 
-    /** 切换账号、退出或切站时同步作废会话序号与内存态，防止跨账号串账。 */
     fun onSessionChanged(context: Context) {
         sessionEpoch++
         sessionPresentHint = false
@@ -394,14 +445,19 @@ object AutoBookkeeping {
         activeService?.resetSessionState()
     }
 
-    fun demoPayment(): ParsedPayment.Expense = ParsedPayment.Expense(
-        app = PaymentApp.Wechat,
-        cents = 1850L,
-        merchant = "示例咖啡馆",
-        category = "餐饮",
-        time = Day.text(Day.now()),
-        hasExplicitTime = true,
-        channel = "微信支付",
-        note = "微信支付"
+    fun demoVisionResult(origoUser: Boolean = false): VisionCaptureResult = VisionCaptureResult(
+        status = VisionStatus.PAID,
+        summary = "示例咖啡馆支付成功 ¥18.50",
+        drafts = listOf(
+            ChatDraft(
+                kind = Kind.Expense.key,
+                amount = "18.50",
+                date = Day.text(Day.now()).take(16).replace('T', ' '),
+                merchant = "示例咖啡馆",
+                category = "餐饮",
+                note = "微信支付"
+            )
+        ),
+        usedModel = if (origoUser) "元知 AI（示例）" else "视觉 AI（示例）"
     )
 }

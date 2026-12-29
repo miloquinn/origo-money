@@ -1,69 +1,87 @@
 package xin.origo.money
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** 仅监听配置中指定的支付应用窗口，本机识别付款成功、转账、发红包完成与退款详情。 */
+/**
+ * 纯视觉 AI 无障碍记账服务（Android 11+ takeScreenshot）：
+ * 绝不抓取页面文字做正则解析；通过下拉磁贴、支付应用边缘快记浮标或支付结果页自动截屏，
+ * 将压缩 JPEG 直传当前「识图模型」链（支持元知 AI 与自定义模型自动回退）。
+ */
 class AutoBookkeepingService : AccessibilityService() {
     companion object {
-        private const val WINDOW_SCAN_DELAY_MS = 180L
-        private const val THROTTLE_INTERVAL_MS = 260L
-        private const val TRAILING_SCAN_DELAY_MS = 280L
-        private const val RED_PACKET_PREPARE_WINDOW_MS = 60_000L
-        private const val RED_PACKET_CHECKOUT_WINDOW_MS = 10_000L
-        private const val RED_PACKET_CANCEL_SETTLE_MS = 600L
+        private const val AUTO_SETTLE_DELAY_MS = 650L
+        private const val TILE_DISMISS_DELAY_MS = 420L
+        private const val SCREENSHOT_HIDE_SETTLE_MS = 90L
+        private const val AUTO_WINDOW_COOLDOWN_MS = 35_000L
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val cooldowns = LinkedHashMap<String, Long>()
-    private var lastObservedPkg: String? = null
-    private var lastActivityClass: String = ""
-    private var lastActiveFingerprint: String? = null
-    private var pendingPkg: String? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val windowCooldowns = LinkedHashMap<String, Long>()
+    private val fingerprintCooldowns = LinkedHashMap<String, Long>()
+
     private var overlay: AutoBookkeepingOverlay? = null
+    private var captureJob: Job? = null
+    private var tileCaptureTask: Runnable? = null
+    private var screenshotSettleTask: Runnable? = null
+    private var captureSeq: Long = 0L
+    private var currentPkg: String = ""
+    private var currentClass: String = ""
     private var screenReceiverRegistered = false
+    private var edgeTriggerView: View? = null
+    private var edgeTriggerParams: WindowManager.LayoutParams? = null
+    private var capturing = false
 
-    private var lastScanElapsed = 0L
-    private var scanScheduled = false
-    private var sawRedPacketPrepareAt = 0L
-    private var redPacketBubbleCountBefore = 0
-    private var lastLauncherRedPacketCount = 0
-    private var pendingRedPacket: RedPacketCheckout? = null
-    private var pendingExternalTask: Runnable? = null
-
-    private val redPacketCancelTask = Runnable {
-        if (lastActivityClass.contains("LuckyMoneyNewPrepareUI")) {
-            pendingRedPacket = null
-        }
-    }
-
-    private val scanTask = Runnable {
-        scanScheduled = false
-        lastScanElapsed = SystemClock.elapsedRealtime()
-        scanActiveWindow()
-    }
-    private val trailingScanTask = Runnable {
-        lastScanElapsed = SystemClock.elapsedRealtime()
-        scanActiveWindow()
+    private val autoCaptureTask = Runnable {
+        val pkg = currentPkg
+        val cls = currentClass
+        val app = PaymentApp.fromPackage(pkg) ?: return@Runnable
+        if (!AutoBookkeepingPrefs.isEnabled(this) || !AutoBookkeepingPrefs.isAutoCaptureEnabled(this)) return@Runnable
+        if (!AutoBookkeepingPrefs.isAppEnabled(this, app)) return@Runnable
+        if (!PaymentWindowHint.isPaymentResultWindow(app, cls)) return@Runnable
+        val key = "$pkg|$cls"
+        if (isWindowCoolingDown(key)) return@Runnable
+        recordWindowCooldown(key, AUTO_WINDOW_COOLDOWN_MS)
+        startVisionCapture(manual = false, sourceLabel = app.label)
     }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                cancelScans()
-                pendingRedPacket = null
+                cancelPendingWork()
+                hideEdgeTrigger()
                 overlay?.dismissImmediate()
-                lastActiveFingerprint = null
             }
         }
     }
@@ -72,8 +90,9 @@ class AutoBookkeepingService : AccessibilityService() {
         super.onServiceConnected()
         AutoBookkeeping.activeService = this
         AutoBookkeeping.setServiceRunning(true)
-        overlay = AutoBookkeepingOverlay(this) { fingerprint, dismissCooldownMs ->
-            if (fingerprint != null) recordCooldown(fingerprint, dismissCooldownMs)
+        overlay = AutoBookkeepingOverlay(this) { fp, cooldownMs ->
+            if (fp != null && cooldownMs > 0L) recordFingerprintCooldown(fp, cooldownMs)
+            refreshTriggerVisibility()
         }
         if (!screenReceiverRegistered) {
             runCatching {
@@ -90,72 +109,44 @@ class AutoBookkeepingService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == packageName) return
+        val cls = event.className?.toString().orEmpty()
+        if (pkg == "com.android.systemui") return
 
-        val app = PaymentApp.fromPackage(pkg) ?: return
         if (isKeyguardLocked()) {
-            cancelScans()
-            pendingRedPacket = null
+            cancelPendingWork()
+            hideEdgeTrigger()
             overlay?.dismissImmediate()
-            lastActiveFingerprint = null
             return
         }
-        if (!AutoBookkeepingPrefs.isEnabled(this)) return
-        if (!AutoBookkeepingPrefs.isAppEnabled(this, app)) return
-        if (!AutoBookkeeping.hasSessionHint(this)) return
 
-        val windowChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        if (windowChanged) {
-            val cls = event.className?.toString().orEmpty()
-            if (cls.endsWith("UI") || cls.endsWith("Activity")) {
-                val previousClass = lastActivityClass
-                lastActivityClass = cls
-                if (pkg == "com.tencent.mm") {
-                    if (cls.contains("LuckyMoneyNewPrepareUI")) {
-                        if (previousClass.endsWith("LauncherUI")) {
-                            redPacketBubbleCountBefore = lastLauncherRedPacketCount
-                        }
-                        sawRedPacketPrepareAt = SystemClock.elapsedRealtime()
-                        // 若用户取消支付停留在准备页超过 600ms，则清空待确认红包快照；正常发送成功时会瞬退回 LauncherUI。
-                        if (pendingRedPacket != null) {
-                            main.removeCallbacks(redPacketCancelTask)
-                            main.postDelayed(redPacketCancelTask, RED_PACKET_CANCEL_SETTLE_MS)
-                        }
-                    } else {
-                        main.removeCallbacks(redPacketCancelTask)
-                    }
-                }
-            }
-            if (pkg != lastObservedPkg) {
-                lastObservedPkg = pkg
-                lastActiveFingerprint = null
-                pendingRedPacket = null
-                main.removeCallbacks(redPacketCancelTask)
-            }
+        if (pkg != currentPkg) {
+            main.removeCallbacks(autoCaptureTask)
         }
-        pendingPkg = pkg
+        currentPkg = pkg
+        if (cls.isNotBlank()) currentClass = cls
 
-        // 节流 + 尾扫：支付页存在勾号动效或倒计时时，每 260ms 必扫一次，绝不饿死。
-        if (windowChanged) {
-            main.removeCallbacks(scanTask)
-            main.removeCallbacks(trailingScanTask)
-            scanScheduled = true
-            main.postDelayed(scanTask, WINDOW_SCAN_DELAY_MS)
-        } else {
-            if (!scanScheduled) {
-                val wait = (THROTTLE_INTERVAL_MS - (SystemClock.elapsedRealtime() - lastScanElapsed)).coerceAtLeast(0L)
-                scanScheduled = true
-                main.postDelayed(scanTask, wait)
-            }
-            main.removeCallbacks(trailingScanTask)
-            main.postDelayed(trailingScanTask, TRAILING_SCAN_DELAY_MS)
+        val app = PaymentApp.fromPackage(pkg)
+        if (app == null || pkg == packageName || !AutoBookkeepingPrefs.isEnabled(this) ||
+            !AutoBookkeepingPrefs.isAppEnabled(this, app) || !AutoBookkeeping.hasSessionHint(this)
+        ) {
+            hideEdgeTrigger()
+            return
+        }
+
+        refreshTriggerVisibility()
+
+        if (AutoBookkeepingPrefs.isAutoCaptureEnabled(this) &&
+            PaymentWindowHint.isPaymentResultWindow(app, cls)
+        ) {
+            main.removeCallbacks(autoCaptureTask)
+            main.postDelayed(autoCaptureTask, AUTO_SETTLE_DELAY_MS)
         }
     }
 
     override fun onInterrupt() {
-        cancelScans()
+        cancelPendingWork()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -168,24 +159,28 @@ class AutoBookkeepingService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun cancelScans() {
-        main.removeCallbacks(scanTask)
-        main.removeCallbacks(trailingScanTask)
-        main.removeCallbacks(redPacketCancelTask)
-        pendingExternalTask?.let { main.removeCallbacks(it) }
-        pendingExternalTask = null
-        scanScheduled = false
+    private fun cancelPendingWork() {
+        captureSeq++
+        main.removeCallbacks(autoCaptureTask)
+        tileCaptureTask?.let { main.removeCallbacks(it) }
+        tileCaptureTask = null
+        screenshotSettleTask?.let { main.removeCallbacks(it) }
+        screenshotSettleTask = null
+        captureJob?.cancel()
+        captureJob = null
+        capturing = false
     }
 
     private fun teardown() {
-        cancelScans()
-        pendingRedPacket = null
+        cancelPendingWork()
+        hideEdgeTrigger()
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenOffReceiver) }
             screenReceiverRegistered = false
         }
         overlay?.destroy()
         overlay = null
+        serviceScope.cancel()
         if (AutoBookkeeping.activeService === this) {
             AutoBookkeeping.activeService = null
             AutoBookkeeping.setServiceRunning(false)
@@ -193,225 +188,424 @@ class AutoBookkeepingService : AccessibilityService() {
     }
 
     fun dismissImmediate() {
-        val action = Runnable {
-            cancelScans()
-            pendingRedPacket = null
+        main.post {
+            cancelPendingWork()
+            hideEdgeTrigger()
             overlay?.dismissImmediate()
-            lastActiveFingerprint = null
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) action.run() else main.post(action)
     }
 
     fun resetSessionState() {
-        val clear = Runnable {
-            cancelScans()
-            cooldowns.clear()
-            lastActiveFingerprint = null
-            pendingRedPacket = null
-            overlay?.dismissImmediate()
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) clear.run() else main.post(clear)
-    }
-
-    fun showPreview() {
         main.post {
-            overlay?.show(AutoBookkeeping.demoPayment(), preview = true)
-        }
-    }
-
-    /** 通知通道请求展示悬浮窗；若当前正在保存或处于关键交互状态则返回 false，由调用方改发通知提醒。 */
-    fun presentExternal(parsed: ParsedPayment, epoch: Long): Boolean {
-        if (isKeyguardLocked() || !AutoBookkeepingPrefs.isEnabled(this)) return false
-        if (epoch != AutoBookkeeping.sessionEpoch || !AutoBookkeeping.hasSessionHint(this)) return false
-        if (overlay?.isCriticalActive == true) return false
-        val task = Runnable {
-            pendingExternalTask = null
-            if (isKeyguardLocked() || !AutoBookkeepingPrefs.isEnabled(this)) return@Runnable
-            if (epoch != AutoBookkeeping.sessionEpoch || !AutoBookkeeping.hasSessionHint(this)) return@Runnable
-            if (overlay?.isCriticalActive == true) return@Runnable
-            val fp = parsed.fingerprint
-            if (isCoolingDown(fp)) return@Runnable
-            lastActiveFingerprint = fp
-            overlay?.show(parsed, preview = false)
-        }
-        pendingExternalTask?.let { main.removeCallbacks(it) }
-        pendingExternalTask = task
-        if (Looper.myLooper() == Looper.getMainLooper()) task.run() else main.post(task)
-        return true
-    }
-
-    private fun scanActiveWindow() {
-        if (isKeyguardLocked()) {
+            cancelPendingWork()
+            windowCooldowns.clear()
+            fingerprintCooldowns.clear()
+            hideEdgeTrigger()
             overlay?.dismissImmediate()
-            lastActiveFingerprint = null
+        }
+    }
+
+    fun showPreview(origoUser: Boolean = false) {
+        main.post {
+            overlay?.showResult(AutoBookkeeping.demoVisionResult(origoUser), autoRecord = false, preview = true, manual = true)
+        }
+    }
+
+    /** 下拉快捷磁贴点击：先收起控制中心，再执行无障碍纯视觉截屏识图。 */
+    fun triggerFromQuickTile() {
+        main.post {
+            if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }
+            } else if (Build.VERSION.SDK_INT == 30) {
+                runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
+            }
+            tileCaptureTask?.let { main.removeCallbacks(it) }
+            val task = Runnable {
+                tileCaptureTask = null
+                if (!serviceScope.isActive || isKeyguardLocked()) return@Runnable
+                startVisionCapture(manual = true, sourceLabel = "快捷识图")
+            }
+            tileCaptureTask = task
+            main.postDelayed(task, TILE_DISMISS_DELAY_MS)
+        }
+    }
+
+    fun presentExternalVision(
+        result: VisionCaptureResult,
+        autoRecord: Boolean,
+        epoch: Long,
+        onOutcome: (ExternalOverlayOutcome) -> Unit
+    ) {
+        main.post {
+            if (!serviceScope.isActive || isKeyguardLocked() || !AutoBookkeepingPrefs.isEnabled(this)) {
+                onOutcome(ExternalOverlayOutcome.UNAVAILABLE)
+                return@post
+            }
+            if (epoch != AutoBookkeeping.sessionEpoch || !AutoBookkeeping.hasSessionHint(this)) {
+                onOutcome(ExternalOverlayOutcome.UNAVAILABLE)
+                return@post
+            }
+            if (overlay?.isCriticalActive == true || capturing) {
+                onOutcome(ExternalOverlayOutcome.UNAVAILABLE)
+                return@post
+            }
+            val fp = resultFingerprint(result)
+            if (fp != null && isFingerprintCoolingDown(fp)) {
+                onOutcome(ExternalOverlayOutcome.COOLDOWN_SKIPPED)
+                return@post
+            }
+            hideEdgeTrigger()
+            overlay?.showResult(result, autoRecord = autoRecord, preview = false, manual = false, fingerprint = fp)
+            onOutcome(ExternalOverlayOutcome.SHOWN)
+        }
+    }
+
+    fun refreshTriggerVisibility() {
+        main.post {
+            val app = PaymentApp.fromPackage(currentPkg)
+            val shouldShow = !isKeyguardLocked() &&
+                !capturing &&
+                overlay?.isShowing != true &&
+                AutoBookkeepingPrefs.isEnabled(this) &&
+                AutoBookkeepingPrefs.isFloatingTriggerEnabled(this) &&
+                AutoBookkeeping.hasSessionHint(this) &&
+                app != null &&
+                AutoBookkeepingPrefs.isAppEnabled(this, app)
+            if (shouldShow) showEdgeTrigger() else hideEdgeTrigger()
+        }
+    }
+
+    private fun startVisionCapture(manual: Boolean, sourceLabel: String) {
+        if (capturing) return
+        if (isKeyguardLocked()) {
+            if (manual) AutoBookkeeping.recordDiagnostic(sourceLabel, "锁屏状态下不截屏")
             return
         }
-        if (!AutoBookkeepingPrefs.isEnabled(this) || !AutoBookkeeping.hasSessionHint(this)) return
-        val root = try { rootInActiveWindow } catch (_: RuntimeException) { null } ?: return
-        try {
-            val rootPkg = root.packageName?.toString() ?: pendingPkg ?: return
-            val app = PaymentApp.fromPackage(rootPkg) ?: return
-            if (!AutoBookkeepingPrefs.isAppEnabled(this, app)) return
+        if (Build.VERSION.SDK_INT < 30) {
+            if (manual) overlay?.showFailure("当前系统低于 Android 11，请改用「分享截图 → 记元」", needsLogin = false)
+            return
+        }
+        if (hasSensitiveFieldOnScreen()) {
+            AutoBookkeeping.recordDiagnostic(sourceLabel, "检测到密码或输入状态，已跳过截屏")
+            if (manual) overlay?.showFailure("当前处于输入或密码界面，已保护隐私未截屏", needsLogin = false)
+            return
+        }
+        if (overlay?.isCriticalActive == true) return
 
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val isWechatLauncher = app == PaymentApp.Wechat && lastActivityClass.endsWith("LauncherUI")
-            val collected = collectWindow(root, isWechatLauncher)
-            if (collected.tokens.isEmpty()) {
-                lastActiveFingerprint = null
-                return
+        capturing = true
+        val seq = ++captureSeq
+        val epoch = AutoBookkeeping.sessionEpoch
+        hideEdgeTrigger()
+        overlay?.dismissImmediate()
+
+        // 等待浮标隐藏生效后再截屏，确保画面干净无遮挡。
+        screenshotSettleTask?.let { main.removeCallbacks(it) }
+        val settle = Runnable {
+            screenshotSettleTask = null
+            if (seq != captureSeq || !serviceScope.isActive || epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()) {
+                if (seq == captureSeq) {
+                    capturing = false
+                    refreshTriggerVisibility()
+                }
+                return@Runnable
             }
-            val merged = PaymentParser.mergeNodes(collected.tokens)
-
-            if (app == PaymentApp.Wechat) {
-                if (isWechatLauncher) {
-                    val currentBubbles = countOccurrences(merged, "微信红包")
-                    val rp = pendingRedPacket
-                    if (rp != null) {
-                        if (nowElapsed - rp.capturedAtElapsed > RED_PACKET_CHECKOUT_WINDOW_MS) {
-                            pendingRedPacket = null
-                        } else if (currentBubbles > redPacketBubbleCountBefore || (redPacketBubbleCountBefore == 0 && currentBubbles >= 1)) {
-                            pendingRedPacket = null
-                            sawRedPacketPrepareAt = 0L
-                            lastLauncherRedPacketCount = currentBubbles
-                            val parsed = ParsedPayment.Expense(
-                                app = PaymentApp.Wechat,
-                                cents = rp.cents,
-                                merchant = "微信红包",
-                                category = AutoBookkeeping.merchantCategoryLookup?.invoke("微信红包", Kind.Expense) ?: "人情往来",
-                                time = Day.text(Day.now()),
-                                hasExplicitTime = false,
-                                channel = rp.channel,
-                                note = rp.channel
-                            )
-                            presentIfFresh(parsed, app.label)
+            if (hasSensitiveFieldOnScreen()) {
+                capturing = false
+                AutoBookkeeping.recordDiagnostic(sourceLabel, "截屏前复检到输入/密码框，已跳过")
+                if (manual) overlay?.showFailure("当前处于输入或密码界面，已保护隐私未截屏", needsLogin = false)
+                refreshTriggerVisibility()
+                return@Runnable
+            }
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
+                        val bitmap = try {
+                            Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                        } finally {
+                            buffer.close()
+                        }
+                        if (seq != captureSeq || !serviceScope.isActive || !capturing ||
+                            epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()
+                        ) {
+                            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                            if (seq == captureSeq) {
+                                capturing = false
+                                refreshTriggerVisibility()
+                            }
                             return
                         }
+                        if (bitmap == null) {
+                            capturing = false
+                            if (manual) overlay?.showFailure("未能获取屏幕画面，请重试", needsLogin = false)
+                            refreshTriggerVisibility()
+                            return
+                        }
+                        runVisionPipeline(bitmap, manual, sourceLabel, epoch, seq)
                     }
-                    lastLauncherRedPacketCount = currentBubbles
-                } else if (nowElapsed - sawRedPacketPrepareAt <= RED_PACKET_PREPARE_WINDOW_MS &&
-                    lastActivityClass.contains("UIPageFragmentActivity")
-                ) {
-                    // 仅当确实是发红包确认弹窗时记录并返回；普通商户付款成功页继续走下方常规解析。
-                    val checkout = PaymentParser.parseWechatRedPacketCheckout(merged, nowElapsed)
-                    if (checkout != null) {
-                        pendingRedPacket = checkout
-                        AutoBookkeeping.recordDiagnostic(app.label, "检测到红包付款确认")
-                        return
+
+                    override fun onFailure(errorCode: Int) {
+                        if (seq != captureSeq) return
+                        capturing = false
+                        AutoBookkeeping.recordDiagnostic(sourceLabel, "系统截屏受限（$errorCode）")
+                        if (manual && serviceScope.isActive && !isKeyguardLocked()) {
+                            overlay?.showFailure("当前页面禁止截屏（安全保护），可改用对话记账", needsLogin = false)
+                        }
+                        refreshTriggerVisibility()
                     }
                 }
-            }
+            )
+        }
+        screenshotSettleTask = settle
+        main.postDelayed(settle, SCREENSHOT_HIDE_SETTLE_MS)
+    }
 
-            if (collected.hasBlockedInput) {
-                lastActiveFingerprint = null
-                return
+    private fun runVisionPipeline(bitmap: Bitmap, manual: Boolean, sourceLabel: String, epoch: Long, seq: Long) {
+        if (!serviceScope.isActive || seq != captureSeq) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            if (seq == captureSeq) capturing = false
+            return
+        }
+        overlay?.showScanning("视觉 AI") {
+            if (seq == captureSeq) {
+                captureSeq++
+                captureJob?.cancel()
+                captureJob = null
+                capturing = false
+                refreshTriggerVisibility()
             }
+        }
+        captureJob?.cancel()
+        captureJob = serviceScope.launch {
+            try {
+                val jpeg = withContext(Dispatchers.Default) {
+                    try {
+                        VisionImageCoder.prepareJPEG(bitmap)
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                } ?: throw ApiError(null, "截屏压缩失败，请重试")
 
-            val parsed = PaymentParser.parse(
-                rawText = merged,
-                app = app,
-                now = Day.now(),
-                hasInputField = false,
-                merchantCategoryLookup = AutoBookkeeping.merchantCategoryLookup
-            ) ?: run {
-                lastActiveFingerprint = null
-                return
+                if (seq != captureSeq || epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()) return@launch
+                val ctx = withContext(Dispatchers.IO) { AutoBookkeeping.backgroundAiContext(this@AutoBookkeepingService, epoch) }
+                if (seq != captureSeq || epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()) return@launch
+                if (ctx == null) {
+                    if (manual) overlay?.showFailure("请先登录记元", needsLogin = true) else overlay?.dismissImmediate()
+                    return@launch
+                }
+
+                val result = AIEngine.recognizeScreenshot(
+                    settings = ctx.settings,
+                    jpeg = jpeg,
+                    companyBook = false,
+                    api = ctx.api,
+                    origoUser = ctx.origoUser,
+                    onAttempt = { name -> main.post { if (seq == captureSeq) overlay?.updateScanningModel(name) } }
+                )
+                if (seq != captureSeq || epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()) return@launch
+
+                // 自动捕获模式下，若画面非交易或无草稿则静默收起，绝不打扰用户。
+                if (!manual && (result.status == VisionStatus.INVALID || result.drafts.isEmpty())) {
+                    AutoBookkeeping.recordDiagnostic(sourceLabel, "AI 判定无需记账（${result.status.wire}）")
+                    overlay?.dismissImmediate()
+                    return@launch
+                }
+
+                val fp = resultFingerprint(result)
+                if (!manual && fp != null && isFingerprintCoolingDown(fp)) {
+                    overlay?.dismissImmediate()
+                    return@launch
+                }
+                result.drafts.firstOrNull()?.let { d ->
+                    val cents = Money.parse(d.amount)
+                    if (cents != null) {
+                        val kind = if (d.kind == "receivable") Kind.Transfer else Kind.of(d.kind)
+                        AutoBookkeeping.markDetected(DetectionChannel.SCREEN, kind, cents)
+                        AutoBookkeeping.recordDiagnostic(sourceLabel, "${result.usedModel} 识别 ${Money.full(cents)}")
+                    }
+                }
+                overlay?.showResult(
+                    result = result,
+                    autoRecord = ctx.settings.autoRecordQuickCapture,
+                    preview = false,
+                    manual = manual,
+                    fingerprint = fp
+                )
+            } catch (_: CancellationException) {
+                if (seq == captureSeq) overlay?.dismissImmediate()
+            } catch (e: Exception) {
+                if (seq != captureSeq) return@launch
+                val msg = (e as? ApiError)?.message ?: e.message ?: "视觉识图失败"
+                AutoBookkeeping.recordDiagnostic(sourceLabel, msg)
+                if (manual && !isKeyguardLocked()) {
+                    val needsLogin = (e as? ApiError)?.status == 401
+                    overlay?.showFailure(msg, needsLogin = needsLogin)
+                } else {
+                    overlay?.dismissImmediate()
+                }
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                if (seq == captureSeq) {
+                    capturing = false
+                    captureJob = null
+                    refreshTriggerVisibility()
+                }
             }
+        }
+    }
 
-            presentIfFresh(parsed, app.label)
+    private fun resultFingerprint(result: VisionCaptureResult): String? {
+        val d = result.drafts.firstOrNull() ?: return null
+        return listOf(result.status.wire, d.kind, d.amount, d.merchant, d.date.take(16)).joinToString("|")
+    }
+
+    /** 仅检查密码框或聚焦输入框以保护隐私，绝不读取任何文字内容。 */
+    private fun hasSensitiveFieldOnScreen(): Boolean {
+        val root = try { rootInActiveWindow } catch (_: RuntimeException) { null } ?: return false
+        try {
+            val focused = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: RuntimeException) { null }
+            if (focused != null) {
+                try {
+                    if (focused.isVisibleToUser && (focused.isPassword || focused.isEditable)) return true
+                } finally {
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT < 33) runCatching { focused.recycle() }
+                }
+            }
+            var visited = 0
+            fun walk(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+                if (node == null || depth > 28 || visited >= 600) return false
+                visited++
+                if (!node.isVisibleToUser) return false
+                if (node.isPassword) return true
+                if (node.isEditable && node.isFocused) return true
+                val count = node.childCount
+                for (i in 0 until count) {
+                    val child = try { node.getChild(i) } catch (_: RuntimeException) { null }
+                    if (child != null) {
+                        try {
+                            if (walk(child, depth + 1)) return true
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            if (Build.VERSION.SDK_INT < 33) runCatching { child.recycle() }
+                        }
+                    }
+                }
+                return false
+            }
+            return walk(root, 0)
         } finally {
             @Suppress("DEPRECATION")
             if (Build.VERSION.SDK_INT < 33) runCatching { root.recycle() }
         }
     }
 
-    private fun countOccurrences(haystack: String, needle: String): Int {
-        var count = 0
-        var from = 0
-        while (true) {
-            val idx = haystack.indexOf(needle, from)
-            if (idx < 0) return count
-            count++
-            from = idx + needle.length
-        }
-    }
+    // MARK: 支付应用侧边轻浮标（零额外权限 TYPE_ACCESSIBILITY_OVERLAY，可上下拖动，点一下截屏识图）
 
-    private fun presentIfFresh(parsed: ParsedPayment, sourceLabel: String) {
-        if (overlay?.isCriticalActive == true) return
-        val fp = parsed.fingerprint
-        if (fp == lastActiveFingerprint && overlay?.isShowing == true) return
-        if (isCoolingDown(fp)) return
-        // RefundDetail 需核对原付款+退款两笔，不被对端单笔退款通知拦截。
-        if (parsed !is ParsedPayment.RefundDetail &&
-            AutoBookkeeping.isRecentlyDetectedByOther(DetectionChannel.SCREEN, parsed.dedupKind, parsed.dedupCents)
-        ) return
-        AutoBookkeeping.markDetected(DetectionChannel.SCREEN, parsed.dedupKind, parsed.dedupCents)
-        AutoBookkeeping.recordDiagnostic(sourceLabel, "屏幕已识别 ${Money.full(parsed.dedupCents)}")
-        lastActiveFingerprint = fp
-        overlay?.show(parsed, preview = false)
-    }
-
-    private class CollectedWindow(val tokens: List<String>, val hasBlockedInput: Boolean)
-
-    private fun collectWindow(root: AccessibilityNodeInfo, blockUnfocusedEditable: Boolean): CollectedWindow {
-        val tokens = mutableListOf<String>()
-        var hasBlockedInput = false
-        var visited = 0
-
-        fun appendToken(value: String?) {
-            val clean = value?.trim() ?: return
-            if (clean.isEmpty() || clean.length > 160) return
-            if (tokens.lastOrNull() != clean) tokens += clean
-        }
-
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 34 || visited >= 520) return
-            visited++
-            if (!node.isVisibleToUser) return
-            if (node.isPassword) return
-            if (node.isEditable) {
-                if (blockUnfocusedEditable || node.isFocused) hasBlockedInput = true
-                return
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showEdgeTrigger() {
+        if (edgeTriggerView != null) return
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        val dp = { v: Int -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt() }
+        val size = dp(44)
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_coin)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            contentDescription = "点按 AI 识图记账"
+            alpha = 0.88f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xE6B85733.toInt())
+                setStroke(dp(1), 0x44FFFFFF)
             }
-            val text = node.text?.toString()?.trim()
-            if (!text.isNullOrEmpty()) {
-                appendToken(text)
-            } else {
-                val desc = node.contentDescription?.toString()?.trim()
-                if (!desc.isNullOrEmpty() && desc.length <= 120 && node.childCount <= 4) {
-                    appendToken(desc)
+            elevation = dp(4).toFloat()
+        }
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            x = dp(8)
+            y = dp(90)
+        }
+        var downRawY = 0f
+        var startY = 0
+        var moved = false
+        val slop = dp(8)
+        icon.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawY = ev.rawY
+                    startY = params.y
+                    moved = false
+                    true
                 }
-            }
-            val count = node.childCount
-            for (i in 0 until count) {
-                val child = try { node.getChild(i) } catch (_: RuntimeException) { null }
-                if (child != null) {
-                    try {
-                        walk(child, depth + 1)
-                    } finally {
-                        @Suppress("DEPRECATION")
-                        if (Build.VERSION.SDK_INT < 33) runCatching { child.recycle() }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = (ev.rawY - downRawY).toInt()
+                    if (kotlin.math.abs(dy) > slop) moved = true
+                    if (moved) {
+                        params.y = startY + dy
+                        runCatching { wm.updateViewLayout(icon, params) }
                     }
+                    true
                 }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        val appLabel = PaymentApp.fromPackage(currentPkg)?.label ?: "快捷识图"
+                        startVisionCapture(manual = true, sourceLabel = appLabel)
+                    }
+                    true
+                }
+                else -> false
             }
         }
-        walk(root, 0)
-        return CollectedWindow(tokens, hasBlockedInput)
+        if (runCatching { wm.addView(icon, params) }.isSuccess) {
+            edgeTriggerView = icon
+            edgeTriggerParams = params
+        }
+    }
+
+    private fun hideEdgeTrigger() {
+        val v = edgeTriggerView ?: return
+        edgeTriggerView = null
+        edgeTriggerParams = null
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        runCatching { wm.removeViewImmediate(v) }
     }
 
     private fun isKeyguardLocked(): Boolean =
         getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
-    private fun isCoolingDown(fingerprint: String): Boolean {
+    private fun isWindowCoolingDown(key: String): Boolean {
         val now = SystemClock.elapsedRealtime()
-        cooldowns.entries.removeAll { it.value <= now }
-        return (cooldowns[fingerprint] ?: 0L) > now
+        windowCooldowns.entries.removeAll { it.value <= now }
+        return (windowCooldowns[key] ?: 0L) > now
     }
 
-    private fun recordCooldown(fingerprint: String, durationMs: Long) {
-        cooldowns[fingerprint] = SystemClock.elapsedRealtime() + durationMs
-        while (cooldowns.size > 40) {
-            val first = cooldowns.entries.firstOrNull() ?: break
-            cooldowns.remove(first.key)
+    private fun recordWindowCooldown(key: String, durationMs: Long) {
+        windowCooldowns[key] = SystemClock.elapsedRealtime() + durationMs
+        while (windowCooldowns.size > 24) {
+            val first = windowCooldowns.entries.firstOrNull() ?: break
+            windowCooldowns.remove(first.key)
+        }
+    }
+
+    private fun isFingerprintCoolingDown(fp: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        fingerprintCooldowns.entries.removeAll { it.value <= now }
+        return (fingerprintCooldowns[fp] ?: 0L) > now
+    }
+
+    private fun recordFingerprintCooldown(fp: String, durationMs: Long) {
+        fingerprintCooldowns[fp] = SystemClock.elapsedRealtime() + durationMs
+        while (fingerprintCooldowns.size > 40) {
+            val first = fingerprintCooldowns.entries.firstOrNull() ?: break
+            fingerprintCooldowns.remove(first.key)
         }
     }
 }

@@ -10,8 +10,8 @@ android {
         applicationId = "xin.origo.money"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.9.6"
+        versionCode = 23
+        versionName = "1.11.0"
         buildConfigField("String", "API", "\"https://money.origo.xin/api\"")
     }
     buildTypes {
@@ -35,11 +35,11 @@ android {
 }
 
 dependencies {
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))
     implementation("io.github.feice11:mochi-compose:0.8.5")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20180813")
 }

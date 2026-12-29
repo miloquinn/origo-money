@@ -5,8 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -106,8 +109,14 @@ class Api(private val tokens: TokenStore,private val origin:String=BuildConfig.A
                     throw ApiError(status, detail ?: "账本暂时没有响应，请稍后重试。", token, o)
                 }
                 text
-            } catch (e: IOException) {
+            } catch (e: SocketTimeoutException) {
+                throw ApiError(null, "请求超时，请稍后重试或切换更快模型。")
+            } catch (e: UnknownHostException) {
+                throw ApiError(null, "当前无网络连接，请检查网络后重试。")
+            } catch (e: ConnectException) {
                 throw ApiError(null, "无法连接账本，请检查网络后重试。")
+            } catch (e: IOException) {
+                throw ApiError(null, "网络连接已中断，请重试。")
             } finally { c.disconnect() }
         }
     }
@@ -151,7 +160,44 @@ class Api(private val tokens: TokenStore,private val origin:String=BuildConfig.A
     suspend fun origoLogin(email: String, password: String) = origo("/auth/email", "email" to email, "password" to password)
     suspend fun origoMfa(challenge: String, code: String) = origo("/auth/email/mfa", "challenge" to challenge, "code" to code)
     suspend fun origoInvite(challenge: String, invite: String) = origo("/auth/email/invite", "challenge" to challenge, "invite" to invite)
-    /** 用已登录的记元会话调用元知 AI，不需要另外的凭证。 */
+    /** 查询当前登录元知账号的元知 AI 剩余积分与可用模型列表。 */
+    suspend fun origoAIStatus(): OrigoAIStatus {
+        officialOnly()
+        val text = send("/ai/origo/status", "GET", wait = 20_000)
+        return decode {
+            val o = JSONObject(text)
+            val plansArr = o.optJSONArray("plans") ?: JSONArray()
+            val plans = List(plansArr.length()) { i -> plansArr.optString(i) }.filter { it.isNotBlank() }
+            val modelsArr = o.optJSONArray("models") ?: JSONArray()
+            val models = (0 until modelsArr.length()).mapNotNull { i ->
+                val item = modelsArr.optJSONObject(i) ?: return@mapNotNull null
+                val id = item.optNonNullString("id")
+                if (id.isEmpty()) return@mapNotNull null
+                OrigoAIModel(id = id, label = item.optNonNullString("label").ifBlank { id }, vision = item.optBoolean("vision", false))
+            }
+            OrigoAIStatus(
+                availableUnits = o.optLong("available_units", 0L),
+                unitsPerPoint = maxOf(1L, o.optLong("units_per_point", 1000L)),
+                availablePoints = o.optDouble("available_points", 0.0),
+                hasQuota = o.optBoolean("has_quota", false),
+                plans = plans,
+                models = models
+            )
+        }
+    }
+
+    /** 截屏纯视觉识图：直传压缩 JPEG 至官方元知 AI，绝不经过本地文字提取。 */
+    suspend fun origoVision(jpegBase64: String, model: String = "auto", bookKind: String = "personal"): String {
+        officialOnly()
+        val body = JSONObject()
+            .put("image", jpegBase64)
+            .put("model", model.trim().ifEmpty { "auto" })
+            .put("book_kind", bookKind)
+        val text = send("/ai/origo/vision", "POST", body.toString().toByteArray(), wait = AI_WAIT)
+        return decode { JSONObject(text).getString("content") }
+    }
+
+    /** 用已登录的记元会话调用元知 AI（支持纯文本与直传图片），不需要另外的凭证。 */
     suspend fun origoAssistant(body: JSONObject, book: Long): String {
         officialOnly()
         val text = send("/assistant/origo", "POST", body.toString().toByteArray(), book = book, wait = AI_WAIT)

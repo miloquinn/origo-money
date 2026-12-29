@@ -109,6 +109,12 @@ class RootActivity : ComponentActivity() {
             model.consumeAutoDraft()
             return
         }
+        if (intent.getBooleanExtra(AutoBookkeeping.EXTRA_OPEN_AUTO_SETTINGS, false)) {
+            intent.removeExtra(AutoBookkeeping.EXTRA_OPEN_AUTO_SETTINGS)
+            model.page = Page.Settings
+            model.toast = "请先在「设置 → 自动记账」开启无障碍服务"
+            return
+        }
         if (intent.action != Intent.ACTION_SEND) return
         val uri = runCatching {
             val clip = intent.clipData
@@ -175,6 +181,9 @@ private fun Main(model: MoneyModel) {
         model.form?.let { lastForm = it }
         AnimatedVisibility(model.form != null, enter = slideInVertically { it / 6 } + fadeIn(), exit = slideOutVertically { it / 6 } + fadeOut()) {
             lastForm?.let { AccountFormScreen(model, it) }
+        }
+        model.quickCapture?.let { session ->
+            QuickCaptureDialog(model, session) { model.closeQuickCapture() }
         }
     }
 }

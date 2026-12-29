@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,34 +91,33 @@ fun StatsScreen(model: MoneyModel, padding: PaddingValues, back: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Charts(model: MoneyModel, padding: PaddingValues, stats: Stats, today: LocalDate, back: () -> Unit, setIncome: (Boolean) -> Unit, setSpan: (Span) -> Unit,
                    setAnchor: (LocalDate) -> Unit, openCategory: (String) -> Unit, openBar: (String) -> Unit) {
     val period = stats.period
-    Column(Modifier.fillMaxSize().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp)) {
-            ActionIcon(back, Modifier.align(Alignment.CenterStart)) { Icon(Icons.Left, "返回总览") }
+    val scroll = rememberScrollState()
+    MonthViewport(model, { scroll.value }, {
+        Box(Modifier.widthIn(max = 1080.dp).fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp)) {
+            ActionIcon(back, Modifier.align(Alignment.CenterStart)) { Icon(Icons.Left, "返回总览", Modifier.size(20.dp)) }
             Segments(listOf("支出", "收入"), if (stats.income) 1 else 0, Modifier.align(Alignment.Center).padding(horizontal = 52.dp).widthIn(min = 168.dp)) { setIncome(it == 1) }
         }
-        Column(Modifier.widthIn(max = 1080.dp).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.widthIn(max = 1080.dp).padding(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Segments(Span.entries.map { it.label }, period.span.ordinal) { setSpan(Span.entries[it]) }
             Stepper(model, period, today, setAnchor)
         }
-        PullToRefreshBox(model.syncing, { model.manualRefresh() }, Modifier.weight(1f)) {
-            BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
-                val wide = maxWidth >= 720.dp
-                Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 4.dp).padding(padding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    model.stale?.let { Notice(it, action = "重试") { model.manualRefresh() } }
-                    AmountCard(if (stats.income) "收入" else "净支出", stats.sum, stats.comparison ?: "共 ${stats.list.size} 笔")
-                    if (stats.list.isEmpty()) {
-                        Empty(if (stats.income) "这段时间没有收入" else "这段时间没有支出", "可以换一段时间查看。") {}
-                        return@Column
-                    }
-                    if (wide) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Box(Modifier.weight(1f)) { Trend(stats, openBar) }; Box(Modifier.weight(1f)) { Structure(stats, openCategory) } }
-                    else { Trend(stats, openBar); Structure(stats, openCategory) }
-                    if (!stats.income) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) { Largest(model, stats.list); Breakdown(stats.all) }
+    }) { inset ->
+        BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
+            val wide = maxWidth >= 720.dp
+            Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().verticalScroll(scroll).padding(top = inset + 4.dp).padding(horizontal = 20.dp).padding(padding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                model.stale?.let { Notice(it, action = "重试") { model.manualRefresh() } }
+                AmountCard(if (stats.income) "收入" else "净支出", stats.sum, stats.comparison ?: "共 ${stats.list.size} 笔")
+                if (stats.list.isEmpty()) {
+                    Empty(if (stats.income) "这段时间没有收入" else "这段时间没有支出", "可以换一段时间查看。") {}
+                    return@Column
                 }
+                if (wide) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Box(Modifier.weight(1f)) { Trend(stats, openBar) }; Box(Modifier.weight(1f)) { Structure(stats, openCategory) } }
+                else { Trend(stats, openBar); Structure(stats, openCategory) }
+                if (!stats.income) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) { Largest(model, stats.list); Breakdown(stats.all) }
             }
         }
     }
@@ -243,16 +243,21 @@ private fun StatsDetail(model: MoneyModel, padding: PaddingValues, stats: Stats,
     val rows = remember(stats, category, bar) { stats.list.filter { (category == null || it.fields.category == category) && (bar == null || it.fields.time.startsWith(bar)) }.newestFirst() }
     val sum = remember(rows) { Summary(rows).let { if (stats.income) it.income else it.net } }
     val title = category ?: stats.bars.firstOrNull { it.key == bar }?.name.orEmpty()
-    Column(Modifier.fillMaxSize().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ActionIcon(back) { Icon(Icons.Left, "返回统计") }
-            Column(Modifier.weight(1f)) {
-                Text(title, Modifier.semantics { heading() }, style = Serif.copy(fontSize = 22.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(if (category != null) stats.period.title(LocalDate.parse(Day.today)) else null, "${rows.size} 笔").joinToString(" · "), fontSize = 13.sp, color = c.onSurfaceVariant)
+    val subtitle = listOfNotNull(if (category != null) stats.period.title(LocalDate.parse(Day.today)) else null, "${rows.size} 笔").joinToString(" · ")
+    val listState = rememberLazyListState()
+    FloatingBarViewport(
+        offset = { if (listState.firstVisibleItemIndex > 0) Int.MAX_VALUE else listState.firstVisibleItemScrollOffset },
+        header = {
+            SubPageBar(title, back, Modifier.widthIn(max = 720.dp), backLabel = "返回统计", subtitle = subtitle) {
+                Text(Money.full(sum), Modifier.padding(end = 4.dp), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = Tabular), fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
-            Text(Money.full(sum), Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = Tabular), fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
-        LazyColumn(Modifier.widthIn(max = 720.dp).weight(1f).padding(horizontal = 20.dp), contentPadding = padding) {
+    ) { inset ->
+        LazyColumn(
+            Modifier.widthIn(max = 720.dp).fillMaxSize().padding(horizontal = 20.dp),
+            state = listState,
+            contentPadding = PaddingValues(top = inset, bottom = padding.calculateBottomPadding())
+        ) {
             itemsIndexed(rows, key = { _, e -> e.id }) { i, e ->
                 if (i > 0) MochiHorizontalDivider(Modifier.padding(start = 46.dp), color = c.outlineVariant)
                 EntryRow(e, if (bar?.length == 10) e.fields.clock else Day.name(e.fields.day), if (category == null) e.fields.category else "", PaddingValues(vertical = 12.dp)) { model.edit(e) }

@@ -102,18 +102,34 @@ import ui.feice.mochi.theme.MochiTheme
 
 @Composable
 private fun Screen(title: String, padding: PaddingValues, gap: Dp = 14.dp, back: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
-    // 二级页将底栏留白放在滚动容器外，操作按钮不会滑到底栏下面。
-    val inset = if (back != null) Modifier.padding(padding) else Modifier
-    val tail = if (back == null) Modifier.padding(padding) else Modifier
-    Column(Modifier.fillMaxSize().statusBarsPadding().then(inset).verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp).then(tail), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
-            if (back == null) PageBar(title, Modifier.padding(start = 4.dp))
-            else Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(back) { Icon(Icons.Left, "返回") }
-                Text(title, Modifier.semantics { heading() }, style = Serif.copy(fontSize = 22.sp))
+    val scroll = rememberScrollState()
+    // 全页面统一走悬浮渐进模糊顶栏与边到边滚动：内容自然穿出顶栏与悬浮玻璃底栏，滚到底部时由 padding 留足操作区。
+    FloatingBarViewport(
+        offset = { scroll.value },
+        header = {
+            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                if (back == null) {
+                    PageBar(title, Modifier.widthIn(max = 680.dp).padding(horizontal = 20.dp))
+                } else {
+                    SubPageBar(title, back, Modifier.widthIn(max = 680.dp))
+                }
             }
-            content()
+        }
+    ) { inset ->
+        Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(top = inset + 6.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(padding),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    content()
+                }
+            }
         }
     }
 }
@@ -320,7 +336,7 @@ fun SettingsScreen(model: MoneyModel, padding: PaddingValues) {
                     Panel(title = "主题") { Segments(listOf("跟随系统", "浅色", "深色"), model.appearance) { model.chooseAppearance(it) } }
                     IconPanel(model)
                 }
-                SettingsPage.Ai -> Screen("元知 AI", padding, 12.dp, back) { AiSettings(model) }
+                SettingsPage.Ai -> Screen("AI 模型", padding, 16.dp, back) { AISettingsContent(model) }
                 SettingsPage.AutoBook -> Screen("自动记账", padding, 16.dp, back) { AutoBookkeepingSettings(model) }
                 SettingsPage.Mcp -> Screen("MCP 接入", padding, 16.dp, back) { McpSettings(model) }
                 SettingsPage.Server -> Screen("服务器", padding, 12.dp, back) { ServerSettings(model) }
@@ -438,8 +454,18 @@ private fun SettingsHome(model: MoneyModel, padding: PaddingValues, open: (Setti
                 trailing = null, enabled = !model.syncing, loading = model.syncing) { model.manualRefresh() }
         }
         SettingGroup {
+            var aiSummary by remember(model.session, model.user?.id, model.serverAddress) { mutableStateOf("") }
+            LaunchedEffect(model.session, model.user?.id, model.serverAddress, model.aiSettingsVersion) {
+                aiSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    model.aiSettings().summaryLabel(AISlot.VISION, model.origoUser)
+                }
+            }
             SettingRow("外观与图标", ThemeIcon) { open(SettingsPage.Look) }
-            if (model.origoUser) SettingRow("元知 AI", Icons.Chat, value = "可用") { open(SettingsPage.Ai) }
+            SettingRow(
+                "AI 模型",
+                SparkIcon,
+                value = aiSummary
+            ) { open(SettingsPage.Ai) }
             SettingRow("MCP 接入", AgentIcon) { open(SettingsPage.Mcp) }
             SettingRow("服务器", Icons.Host, value = model.serverKind) { open(SettingsPage.Server) }
         }

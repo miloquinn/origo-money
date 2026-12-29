@@ -40,3 +40,20 @@
 - 改动：无障碍服务升级为 260ms 节流 + 280ms 尾扫（避免动效/倒计时饿死）、放开小容器 `contentDescription` 采集、支持转账与微信发红包确认过渡态（需返回聊天页且红包气泡增加，取消停留在准备页 600ms 即作废）、白名单新增淘宝（共 10 个包名）并展示非敏感本机诊断状态。新增可选通知监听 `AutoBookkeepingNotificationService` + `NotificationParser` 覆盖微信支付凭证、支付宝交易提醒、免密扣款及可选银行动账短信；悬浮卡片支持支出/转账/退款/退款详情，跨通道按来源去重。
 - 复审加固：修复银行短信 `校验码` 误抓风险并改为默认关闭（强制人民币前缀或 `元` 后缀）；微信通知改为精确标题白名单且前置拦截（绝不读取私聊/群聊正文）；锁屏回退通知改为 `VISIBILITY_PRIVATE` + 脱敏 `publicVersion` + `localOnly` + 15 分钟超时，并在设置页接入 Android 13+ `POST_NOTIFICATIONS` 运行时申请；修复金额正则中文逗号 `，` 经 NFKC 转换后误拒、`满25元` 截尾及相邻数字节点拼接错误；`sessionApi` 移入 `Dispatchers.IO`，外部通知不打断在途保存/重复核对，`consumeAutoDraft` 仅在显式 Intent 触发且界面空闲时消费。
 - 验证：30 项 JVM 单测通过（`LedgerTest` 10、`PaymentParserTest` 14、`NotificationParserTest` 4、`ServerPolicyTest` 2）。Release R8 压缩、v2/v3 签名、生产地址、无凭据/调试残留与 Manifest/XML 校验通过。Android 测试机从 1.9.5（20）原地覆盖安装并回读 1.9.6（21），`firstInstallTime` 未变，冷启动 253ms 无崩溃。真实支付 App 通知与新无障碍流程待真机开启「通知读取」后实测。
+
+## 2026-12-29 · 1.11.0（22）纯视觉 AI 识图、高自由度模型设置与零 OCR 无障碍
+
+- 原因：旧版 ML Kit 本地文字提取与正则解析对复杂订单、外卖、退款截图泛化不足，且模型设置不支持多接口自由排序、识图/对话分离及无额度自动回退。
+- 改动：
+  - 彻底移除 `com.google.mlkit:text-recognition-chinese`、`PaymentParser.kt`、`NotificationParser.kt` 及旧单测，全链路统一为多模态视觉 AI 识图（`VisionImageCoder` 1024px / 450 KB 白底 JPEG）。
+  - 新增 `AIModelSettings` / `AIProvider` / `AIEngine` / `AISettingsScreen`：支持合并或分开设置「识图模型 / 对话模型」、官方元知 AI 实时额度查询与模型选择（严格限定官方服务器 + 元知账号）、无限自定义 OpenAI 兼容接口（AndroidKeyStore 加密、`GET /models` 拉取、逐条连通测试）、上下移动排序、自动回退（402/429/401/403/5xx/超时），平滑迁移 v1 配置。
+  - 改造全入口：对话传图直传视觉 AI 并显示命中模型与回退提示；系统「分享截图 → 记元」接入 `QuickCaptureSession` / `QuickCaptureDialog`（支持已付单笔自动入账 + 修改、409 防重确认与转对话继续问）；无障碍服务 `AutoBookkeepingService` 切换为 `canTakeScreenshot="true"` 零文字抓取纯视觉截屏（新增下拉控制中心「记元识图」磁贴 `QuickCaptureTileService`、支付应用侧边可拖动轻浮标与支付结果页类名白名单自动截屏，锁屏/密码框/聚焦输入框绝不截屏）；可选通知监听 `AutoBookkeepingNotificationService` 改为 `NotificationGate` 前置隐私拦截后交 AI 提取。
+- 独立复审加固（13 项全修）：`AISettingsStore` 活跃账号作用域绑定 `serverAddress` 并为 `backgroundAiContext` 补 `sessionEpoch` 竞态校验；通知服务丢弃 `FLAG_GROUP_SUMMARY` / `CATEGORY_MESSAGE` / 消息样式通知并去重，`NotificationGate` 补全微信多行摘要及支付宝/抖音/淘宝/拼多多/京东/美团官方标题门禁与英文 OTP/待付款拦截；元知通知解析限长 3900 字符且无显式 `status` 时保守降级 `REVIEW` 不自动入账；自建站隐藏所有元知示例文案与域名提示；无障碍取消与延时任务补 `captureSeq` 与可取消 `Runnable`、`hasSensitiveFieldOnScreen` 优先 O(1) `findFocus(FOCUS_INPUT)` 并在截屏前复检、API 30 下拉磁贴补 `GLOBAL_ACTION_BACK`、`presentExternalVision` 移至主线程判定防止漏发回退通知；`QuickCaptureSession` 上提至 `MoneyModel` 防转屏重复识图/入账，补齐个人账本按精确 `time` 回查、多草稿 409 恢复、401 `expired(e)` 与 `openScreenshot` 并发锁；`AutoBookkeepingOverlay` 修复窗口复用取消旧 `saveJob`、多草稿自选分类生效、`consumeAutoDraft` 刷新后打开已记条目而不误回落新建；封装 `JSONObject.optNonNullString` 防 JSON `null` 变字面量 `"null"`；`SettingsHome` 移至 `Dispatchers.IO` 避免重组主线程解密 KeyStore；编辑器 URL/模型 ID 改用 `PlainInput`、`testingIds` 支持并发测试。
+- 验证：19 项 JVM 单测通过（`LedgerTest` 10、`AISettingsAndVisionTest` 7、`ServerPolicyTest` 2）；Release R8 压缩与 `lintVitalRelease` 通过，APK 缩至 2.2 MB（v2/v3 签名校验通过，确认无 ML Kit/OCR 残留、无调试地址/个人凭据、`canTakeScreenshot=true` 与全部服务声明完整）。Android 测试机原地保数据覆盖安装并回读 `1.11.0 (22)`，冷启动无崩溃。真实支付页面的无障碍截屏、磁贴与通知流程待真机开启权限后实测。
+
+## 2026-12-29 · 1.11.0（23）统一全页面悬浮渐进模糊顶栏与边到边滚动
+
+- 原因：设置二级页（如「自动记账」「AI 模型」）将底栏留白放在 `verticalScroll` 外部导致底部被硬裁切，且设置、导入、年账单、统计与对话页未共用总览/明细的悬浮渐进模糊顶栏。
+- 改动：在 `Theme.kt` 提炼共享视口组件 `FloatingBarViewport` 与二级顶栏 `SubPageBar`，统一接入 `OverviewScreen`、`LedgerScreen`、`ImportSettings`（设置首页/全二级页/导入）、`YearScreen`、`StatsScreen`（含明细）及 `ChatScreen`；底部留白全部移入滚动容器内部，全应用实现顶部渐进模糊悬浮顶栏与底部 edge-to-edge 穿玻璃底栏滚动。
+- 验证：19 项 JVM 单测、Release R8/v2/v3 签名通过；Android 测试机原地覆盖至 `1.11.0 (23)`，实拍验收设置、自动记账（顶与滚动后）及 AI 模型页顶部渐进模糊羽化、底部穿玻璃底栏与元知 AI 实时额度显示均正常。
+- 回滚：如需回退，切回上一版本源码并递增 `versionCode` 重新签名覆盖安装，切勿卸载。
