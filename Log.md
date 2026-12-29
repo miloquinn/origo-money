@@ -1,10 +1,35 @@
 # 开发记录
 
-## 2026-12-28 · 智能体授权页改版（本地，待发布）
+## 2026-12-29 · Android 1.11.0（22 → 23）纯视觉 AI 识图、高自由度模型设置与全端 UI 统一
+
+- 原因：旧版 Android 依赖 ML Kit 本地中文 OCR 与硬编码正则（`PaymentParser` / `NotificationParser`），泛化能力差且包体偏大；模型配置仅支持单一自定义连接；同时设置二级页与年账单/统计页沿用旧静态顶栏与滚动外底栏裁切，与总览/明细的悬浮渐进模糊顶栏和边到边滚穿玻璃底栏不统一。
+- 改动：
+  - 移除 ML Kit 中文 OCR 依赖与本地正则解析器（删除 `PaymentParser.kt`、`NotificationParser.kt` 及旧单测），全链路切换为纯多模态视觉 AI 识图（1024px / 450 KB 白底 JPEG）。
+  - `Integration.kt`、`AISettingsScreen.kt`、`Api.kt`、`ImportSettings.kt`、`ServiceScreen.kt`：实现 v2 高自由度模型配置（平滑迁移旧 v1 配置），支持「合并 / 识图与对话分开设置」、官方元知 AI 实时积分与选模（严格仅官方站 + 元知账号可见，自建站隔离）、无限自定义 OpenAI 兼容 API（AndroidKeyStore AES-GCM 加密保存、拉取 `/models`、逐条测试）、自由排序与 `402/429/401/403/5xx`/超时自动回退。
+  - `ChatScreen.kt`、`QuickCaptureSheet.kt`、`AutoBookkeepingService.kt`、`AutoBookkeepingOverlay.kt`、`AutoBookkeepingNotificationService.kt`、`QuickCaptureTileService.kt`、`PaymentApps.kt`：对话传图、系统「分享截图 → 记元」、Android 11+ 无障碍纯视觉截屏（下拉「记元识图」磁贴 + 支付应用可拖动边缘浮标 + 支付结果页自动截屏）及可选通知 AI 均走同一套模型回退链；单笔已付支持可选自动入账并弹卡片随时修改，待支付与退款永不自动入账；独立复审并修复 13 项竞态、通知私聊/群组摘要隐私门禁与 JSON `null` 等缺陷。
+  - `Theme.kt`、`OverviewScreen.kt`、`ImportSettings.kt`、`Year.kt`、`StatsScreen.kt`、`ChatScreen.kt`（`1.11.0 (23)`）：提炼共享 `FloatingBarViewport` 与 `SubPageBar`，全应用统一固定悬浮顶栏 + Android 12+ `mochiProgressiveBlur` 顶部渐进模糊与滚动羽化，并将底部留白移入滚动容器内部，使所有页面均实现边到边从玻璃底栏背后自然滚过。详见 [android-native/Log.md](android-native/Log.md)。
+- 验证：19 项 JVM 单测通过，Release R8/v2/v3 签名包体缩至 2.2 MB，校验无 ML Kit/OCR 残留与个人凭据泄漏，Manifest 服务与 `canTakeScreenshot=true` 正常；Android 测试机原地覆盖至 `1.11.0 (23)` 并实拍验证设置、自动记账与 AI 模型页顶部渐进模糊与底部 edge-to-edge 穿玻璃底栏效果正常。真机开启无障碍后的实屏支付流程待进一步验收。
+
+## 2026-12-29 · iOS 1.11.0 高自由度 AI 模型设置与 3 步纯视觉 AI 快记（本地待部署与推送）
+
+- 原因：旧版快捷指令与对话传图依赖本地文字提取（OCR）和硬规则，配置繁琐且识别泛化差；需要改为全链路多模态视觉 AI 识图，并提供高自由度的多模型配置、合并/分开设置、自由排序与无额度自动回退。
+- 改动：
+  - `ios-native/Sources/Integration.swift` & `AISettingsView.swift`：彻底移除本地 Vision OCR 与「手机识图」本地规则分支，新增 `AIModelSettings` / `AIProvider` 渠道池与有序自动回退引擎；支持「合并设置 / 识图与对话分开设置」、官方服务器元知 AI 默认首位并查询实时积分与允许模型（自建站不展示元知 AI）、自定义多 OpenAI 兼容 API（本机钥匙串加密保存、拉取 `/models`、连通性测试）、拖拽/上下文排序，以及 `402/429/401/403/5xx`/超时自动回退。
+  - `ios-native/Sources/QuickCaptureSheet.swift`、`AutomationView.swift`、`MoneyApp.swift`、`Store.swift`、`ios-native/quick_template.py`：移除 `PaymentParser.swift` 与 `ShortcutIntent.swift`；快捷指令精简为 3 个 iOS 内置动作（截屏 → 转换 JPEG → 在记元中打开），零配对码、零密钥文件、零 OCR 正则，官方与自建通用；收到截图弹出 `QuickCaptureSheet` 实时展示命中模型与回退提示，支持单笔已付款自动入账与一键手动修改。
+  - 独立复审修复 17 项缺陷（含换地址未换 Key 提前防泄露、旧版配置稳定迁移 ID、`unavailable` 防覆写钥匙串、双 sheet 串行切换与个人账本强校验、移除 `WFOpenInAppIdentifier` 避免苹果迁移覆写 `WFSelectedApp`、多笔 409 重复返回列表、Inbox 临时截图在未登录态也立即清理、异常过滤草稿强制降级人工核对等）。
+- 验证：291 项后端与交付单测全部通过，iOS 27.2 模拟器实测 3 步快捷指令 4 个内置动作全部解析、零未知操作；Release `1.11.0 (29)` 编译签名与无凭据包检通过。尚未将服务端新视觉接口上线至生产，也尚未在真机实测端到端截屏识图。
+
+## 2026-12-28 · iOS 1.9.7 原生 AppIntents 截图记账与 3 步引导（本地待推送）
+
+- 原因：旧版快捷指令页堆砌专用码、本机编号、记账地址和长列表，冗余难懂；同时需要支持闪购/电商订单详情页、AI 兜底识别及结果弹窗一键跳转修改。
+- 改动：iOS 升至 1.9.7（23），彻底移除客户端旧版专用码 UI 与接口（`ShortcutAction`/`ShortcutSheet`/`shortcutURL`/`shortcutStatus`/`changeShortcut`），将「设置 → 快捷指令」重做为每次只做一件事的 3 步引导（开启结果通知 → 保存并添加「付款记账」模板 → 绑定轻点背面），完成后切为极简状态页。底层保留原生 `AppIntents`（「截图记账」）、闪购/电商订单解析、AI 兜底、跨 XPC 深浅色结果卡片（`ShowsSnippetView`）及点击卡片/通知直达流水 `EditorView`。
+- 结果：24 项 Swift `PaymentParser` 回归、5 项交付单测、iOS 27.2 模拟器 `linkd` 与快捷指令导入验证、Release 1.9.7（23）编译签名与包体无凭据检查通过；iOS 测试机原地覆盖安装并拉起运行（`1.9.7 (23)`，Documents 快照一致保数据）。注：原生 `POST /api/entries` 记入的来源目前显示为「手动」。
+
+## 2026-12-28 · 智能体授权页与授权弹窗改版
 
 - 原因：`.field input` 的文本框样式误套到勾选框，授权页和设置里的授权弹窗都被拉成长条。授权页没有内嵌图标，下拉箭头不显示。
-- 改动：文本框样式排除勾选框。授权页改为连接双方标识、带图标的三种方式、列表式范围和权限开关，操作按钮固定在底部。授权参数和服务端不变。
-- 验证：隔离演示库走通日常、只读、自定义、拒绝和无效客户端，提交内容与界面一致。320、390、1100 宽度深浅色已实看，网页检查和 127 项测试通过。未测 Safari 和真实智能体。
+- 改动：文本框样式排除勾选框。授权页改为连接双方标识、带图标的三种方式、列表式范围和权限开关，操作按钮固定在底部。设置里的授权弹窗改用同一组件 `web/grant.js`，权限联动、预设和校验只留一份，去掉重复的“权限预设”下拉，仍默认本月只读。授权参数和服务端不变。
+- 验证：隔离演示库走通日常、只读、自定义、拒绝和无效客户端，提交内容与界面一致，弹窗另走通空密码、错密码、无效年份和三种方案。320、390、1100 宽度深浅色已实看，网页检查和 127 项测试通过。未测 Safari 和真实智能体。
 
 ## 2026-12-28 · 说明 Android 识图组件的统计
 
@@ -97,3 +122,32 @@
   - `agent_api.py` 同时兼容裸传 `Authorization: money_agent_...`（`HTTPBearer(auto_error=False)`）；网页「设置 → 智能体」弹窗精简为「本月只读 / 日常记账 / 自定义」三档，并增加一键「复制 Bearer 头」。同步更新 `AgentAPI.md` 与 `deploy/stage.sh`。
   - 独立安全复审后修复：`redirect_uri` 拒绝反斜杠与 userinfo 防 WHATWG/urlsplit 解析差异开放重定向、RFC 8252 loopback 端口重连兼容、新增 `revoke_oauth_codes` 触发器在改密/停用时撤销挂起码、流式 16 KiB 请求体硬限、`Host` 头合法性校验及 `web/oauth.js` 自建站登录入口与 401 回退处理。
 - 结果：Python 127 项单测与 Ruff 通过，Playwright `check_account_ui.py` 与 `check_ui.py` 通过；已作为 `20261228-200738` 上线至 `money.origo.xin`，公网 OAuth 2.1 发现端点与网页资源校验通过。
+
+## 2026-12-29 · iPhone 快记使用受限的订单识别模型
+
+- 旧系统模板要求店名、合计和固定行序同时匹配，外卖订单容易在调用前被拒绝。官方模板改为系统截屏、提取文字、过滤隐私和提交。服务端限定用户、模型和调用速率，模型识别后核实状态、金额与商户。待支付不入账，明确单笔付款直接记，其余可确认的订单使用一次性短期草稿。
+- 配对随设备会话撤销，订单号仅存分用户摘要，沿用同额近期核对。提交后推送，点开核对设备、账本和记录归属。审查后补充了过滤前状态否决、多金额冲突、金额来源校验和事务内消费确认凭据。
+- 回归 297 项通过。两张同单不同位置的原图经本机 Vision、模板模拟及真实模型识别，均为待支付，隔离库无流水。模拟外卖需确认后才保存，模拟成功凭证自动入账。线上未写测试账。设备端替换指令后的背面双击仍待本人验收。
+
+## 2026-12-29 · 快记请求校验与 iOS 文字传递
+
+- 现场通知来自通用请求校验，指定时段的开放平台用量未显示调用。旧版未保留请求字段日志，无法断言具体无效字段。新版只提交一项订单文字，兼容旧版请求标识和多行文本。服务器缺省按设备授权、完整内容和分钟生成幂等标识，保留同额、同单核对。空文字不调用模型。只记录快记校验阶段与模型开始、结束，不记录正文和授权内容。
+- 原图经本机 Vision、模板回放、真实模型后进入确认，取消未新增流水。用系统正则和服务端清洗串联核验，收货地址、联系方式及单号未进入模型。模拟器不具备真机系统 OCR 环境，仍需本人替换系统指令验证。308 项测试通过。
+
+## 2026-12-29 · 纯视觉 AI 记账、高自由度模型设置与 iOS 1.11.0（29）TestFlight
+
+- 原因：本机 OCR 提取文字加固定正则对复杂账单与外卖页误判频发，且旧版快捷指令依赖配对与 AppIntents 容易出现「未知操作」；同时用户需要在官方元知 AI 与自定义 OpenAI 兼容接口间自由排序、合并/分开配置识图与对话模型，并在额度耗尽或异常时自动回退。
+- 改动：
+  - iOS（`1.11.0 (29)`）：新增 `AISettingsView.swift`（合并/分开模式、元知 AI 实时积分与模型选择、无限自定义接口、远端 `/models` 拉取、连接测试、原生拖拽排序与自动回退引擎）与 `QuickCaptureSheet.swift`（纯视觉 AI 识图确认页，支持单笔已付自动记账与一键修改、409 防重恢复与待收款）；重构 `AutomationView.swift` 与 `quick_template.py` 为 3 步系统内置快捷指令（截屏 → 转 JPEG → 用记元打开），删除 `PaymentParser.swift`、`ShortcutIntent.swift`、旧版专用码及全部本机 Vision OCR 代码；`ChatView.swift` 发图直连当前识图模型链路。
+  - 官方服务端：切换至 `deploy.hosted:create_app` 并上线 `GET /api/ai/origo/status`、`POST /api/ai/origo/vision` 及支持直传图片与指定模型的 `POST /api/assistant/origo`（按登录用户本人 `core_access` 扣减元知 AI 额度，不经过本地文字提取）。
+- 结果：291 项服务端与交付回归通过、独立复审 17 项缺陷全部修复；正式服务端已发布上线并完成公网只读校验；iOS `1.11.0 (29)` 已归档上传至 App Store Connect，内部测试即时可装，公开测试组已提交 Beta 审核。Android 同步改造待下一轮跟进。
+- 后续修复（`20261229-183916`）：修复官方服务端调用元知 AI 未关思考模式导致 1024 上限被空耗、正文 0 字必败的问题，改为强制 `reasoning="off"` + `glm-5-3-flash → smart → auto` 建流前自动回退、同机回环与 R2 持久连接池、并发建会话、后台清理及数字/负号金额 JSON 规整；299 项回归与独立复审通过，上线后经公网演示账号端到端实测状态（182ms）、截屏识图与对话识图 3/3 全部跑通（10.8s，且自动清理临时会话与图片，未写测试账）。
+
+## 2026-12-29 · iOS 1.11.0（30）轻量化提速与文档同步
+
+- 原因：进一步压缩客户端识图上传体积并增强 JSON 金额解码兼容性；同步清理客户端与文档中的旧本地 OCR 说明。
+- 改动：
+  - iOS（`1.11.0 (30)`，仅升构建号 `29 → 30`）：`Integration.swift` 与 `ChatView.swift` 将识图上传压缩收敛至 `1024px / 450 KB`；`ChatDraft` 兼容 JSON 数字/负号/货币符号金额与空字段；`API.swift` 与 `ServiceURL` 细化超时、离线与断连报错并正确透传取消。
+  - 官方服务端模型调度与权限调整详情记于私有运维仓库日志。
+  - 同步更新 `README.md`、`docs/account.md`、`docs/connect.md`、`android-native/README.md`、`ios-native/README.md`，移除已下线的本地 OCR 与 Google ML Kit 统计说明，补齐纯视觉 AI、多模型回退、iPhone 3 步快捷指令与 Android 磁贴/浮标文档。
+- 结果：后端回归、Ruff 与 Swift 金额解码回归通过；iOS `1.11.0 (30)` 已上传 TestFlight 并挂载内部与公开测试组。
