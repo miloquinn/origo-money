@@ -1,6 +1,7 @@
 import * as api from './api.js';
 import { $, avatar, h, icon, replace, setBusy, tile, toast } from './dom.js';
 import { deviceName, newPassword, nickname, openSheet, otp, password, showRecovery, showSecret, username } from './forms.js';
+import { grantPicker } from './grant.js';
 import * as m from './model.js';
 
 const root = $('#account'), side = $('#account-devices'), leave = $('#account-leave');
@@ -222,138 +223,19 @@ function grantRights(a) {
 function integrations() {
   const book = ctx.book(), endpoint = location.origin + '/api/agent/v1/mcp';
   const grants = agents?.filter(a => a.all_books || a.book_id === book.id);
-  const presets = {
-    read: { can_create: false, can_categorize: false, can_edit: false, can_delete: false, can_read_notes: false },
-    create: { can_create: true, can_categorize: false, can_edit: false, can_delete: false, can_read_notes: false },
-    categorize: { can_create: false, can_categorize: true, can_edit: false, can_delete: false, can_read_notes: false },
-    manage: { can_create: true, can_categorize: true, can_edit: true, can_delete: false, can_read_notes: false },
-    full: { can_create: true, can_categorize: true, can_edit: true, can_delete: true, can_read_notes: true }
-  };
-  const nowMonth = m.now().slice(0, 7), nowYear = nowMonth.slice(0, 4);
   function grant() {
     confirmed(ctx.user(), {
-      title: '授权智能体', text: '支持 OAuth 的客户端可直接填 MCP 地址点登录；手动发码请按需选择方案。',
-      label: '当前记元密码', action: '生成授权码', busy: '正在授权',
+      title: '授权智能体', text: '支持 OAuth 的应用填入 MCP 地址就能登录。其他应用在这里生成授权码。',
+      className: 'grant-form', label: '当前记元密码', action: '生成授权码', busy: '正在授权',
       fields: auth => [
         { name: 'name', label: '应用名', placeholder: '例如 Kettu、Claude 或 Gemini', maxlength: 40, trim: true, check: v => !v && '请填写应用名' },
-        {
-          name: 'mode', label: '授权方案',
-          choices: [
-            ['readonly', `本月只读（仅「${book.name}」· 本月 · 30 天）`],
-            ['daily', '日常记账（全部账本 · 不限时间 · 记账/改账/备注 · 365 天）'],
-            ['custom', '自定义范围与权限…']
-          ]
-        },
-        { name: 'book_scope', label: '账本范围', choices: [['single', `仅「${book.name}」`], ['all', '全部账本（个人与公司）']] },
-        { name: 'time_scope', label: '时间范围', choices: [['month', '指定月份'], ['year', '指定年份'], ['all', '不限时间（全部流水）']] },
-        { name: 'month', label: '可访问月份', type: 'month', value: nowMonth, trim: true, check: v => !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v) && '请填写有效月份（YYYY-MM）' },
-        { name: 'year', label: '可访问年份', type: 'number', value: nowYear, min: 1000, max: 9999, check: v => !/^[1-9]\d{3}$/.test(v) && '请填写四位年份' },
-        {
-          name: 'preset', label: '权限预设',
-          choices: [
-            ['read', '只读（查询汇总、明细与待收款）'],
-            ['create', '记账（查询 + 新增流水）'],
-            ['categorize', '整理分类（查询 + 批量改分类）'],
-            ['manage', '记账与改账（新增 + 分类 + 修改 + 确认到账）'],
-            ['full', '完全读写（含删除与备注）'],
-            ['custom', '自定义细项']
-          ]
-        },
-        {
-          name: 'perms', label: '具体权限',
-          checks: [
-            ['can_create', '新增流水', false],
-            ['can_categorize', '整理分类', false],
-            ['can_edit', '修改流水与确认到账', false],
-            ['can_delete', '软删除流水', false],
-            ['can_read_notes', '读取和修改备注', false]
-          ],
-          hint: '所有写操作默认先预览，提交后记入安全日志；修改流水包含整理分类权限。'
-        },
-        { name: 'hours', label: '有效期', choices: [[24, '24 小时'], [168, '7 天'], [720, '30 天'], [2160, '90 天'], [8760, '365 天']] },
+        { name: 'scope', control: grantPicker({ books: [[book.id, book.name]], readonlyBook: book, initial: 'readonly' }) },
         ...auth
       ],
-      setup(form) {
-        const modeSel = form.querySelector('[name=mode]');
-        const bookSel = form.querySelector('[name=book_scope]');
-        const timeSel = form.querySelector('[name=time_scope]');
-        const hoursSel = form.querySelector('[name=hours]');
-        const presetSel = form.querySelector('[name=preset]');
-        const monthWrap = form.querySelector('[data-field=month]');
-        const yearWrap = form.querySelector('[data-field=year]');
-        const advancedWraps = ['book_scope', 'time_scope', 'month', 'year', 'preset', 'perms', 'hours']
-          .map(k => form.querySelector(`[data-field=${k}]`));
-        const boxes = Object.fromEntries(
-          ['can_create', 'can_categorize', 'can_edit', 'can_delete', 'can_read_notes']
-            .map(k => [k, form.querySelector(`input[name=${k}]`)])
-        );
-        const syncTime = () => {
-          const custom = modeSel.value === 'custom';
-          monthWrap.hidden = !custom || timeSel.value !== 'month';
-          yearWrap.hidden = !custom || timeSel.value !== 'year';
-        };
-        const applyPreset = () => {
-          const p = presets[presetSel.value];
-          if (!p) return;
-          for (const [k, v] of Object.entries(p)) boxes[k].checked = v;
-        };
-        const syncMode = () => {
-          const mode = modeSel.value;
-          const custom = mode === 'custom';
-          for (const el of advancedWraps) el.hidden = !custom;
-          if (mode === 'readonly') {
-            bookSel.value = 'single';
-            timeSel.value = 'month';
-            form.querySelector('[name=month]').value = nowMonth;
-            presetSel.value = 'read';
-            applyPreset();
-            hoursSel.value = '720';
-          } else if (mode === 'daily') {
-            bookSel.value = 'all';
-            timeSel.value = 'all';
-            presetSel.value = 'custom';
-            boxes.can_create.checked = true;
-            boxes.can_categorize.checked = true;
-            boxes.can_edit.checked = true;
-            boxes.can_delete.checked = false;
-            boxes.can_read_notes.checked = true;
-            hoursSel.value = '8760';
-          }
-          syncTime();
-        };
-        modeSel.addEventListener('change', syncMode);
-        timeSel.addEventListener('change', syncTime);
-        presetSel.addEventListener('change', applyPreset);
-        for (const [key, box] of Object.entries(boxes)) {
-          box.addEventListener('change', () => {
-            if (key === 'can_edit' && box.checked) boxes.can_categorize.checked = true;
-            if (key === 'can_categorize' && !box.checked) boxes.can_edit.checked = false;
-            const match = Object.entries(presets).find(([, p]) =>
-              Object.entries(p).every(([k, v]) => boxes[k].checked === v)
-            );
-            presetSel.value = match ? match[0] : 'custom';
-          });
-        }
-        syncMode();
-      },
-      async onsubmit({ mode: _mode, book_scope, time_scope, month, year, preset: _preset, perms, hours, ...fields }) {
-        const all_books = book_scope === 'all';
-        if (!all_books && ctx.book().id !== book.id) throw new Error('账本已切换，请重新授权');
-        const period = time_scope === 'all' ? 'all' : time_scope === 'year' ? year : month;
-        const payload = {
-          ...fields,
-          book_id: all_books ? 0 : book.id,
-          all_books,
-          month: period,
-          hours: Number(hours),
-          can_create: Boolean(perms.can_create),
-          can_categorize: Boolean(perms.can_categorize || perms.can_edit),
-          can_edit: Boolean(perms.can_edit),
-          can_delete: Boolean(perms.can_delete),
-          can_read_notes: Boolean(perms.can_read_notes)
-        };
-        const key = await api.issueAgent(payload);
-        const scopeText = `${all_books ? '全部账本' : book.name} · ${grantPeriod(period)} · ${grantRights(payload)}`;
+      async onsubmit({ scope, ...fields }) {
+        if (!scope.all_books && ctx.book().id !== book.id) throw new Error('账本已切换，请重新授权');
+        const key = await api.issueAgent({ ...fields, ...scope });
+        const scopeText = `${scope.all_books ? '全部账本' : book.name} · ${grantPeriod(scope.month)} · ${grantRights(scope)}`;
         return async () => {
           await showSecret({
             title: '智能体授权码',

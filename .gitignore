@@ -19,6 +19,7 @@ __pycache__/
 *.key
 *.pem
 *.p12
+*.p8
 *.jks
 *.csv
 *.xlsx

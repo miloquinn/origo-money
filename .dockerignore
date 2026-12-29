@@ -7,6 +7,11 @@
 !dialogue.py
 !ledger.py
 !money_mcp.py
+!oauth_mcp.py
+!payment_push.py
+!quick_capture.py
+!quick_ai.py
+!quick_takeaway.py
 !server.py
 !web/
 web/**

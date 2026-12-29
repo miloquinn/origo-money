@@ -18,6 +18,7 @@
 - `assistant.py` 与 `dialogue.py` 处理规则识别和草稿。`agent_api.py` 与 `money_mcp.py` 提供[按账本和月份授权的 MCP](AgentAPI.md)。
 - `web/` 由 API 同源提供。`Dockerfile` 与 `.dockerignore` 控制镜像内容，`compose.yaml` 负责启动与持久化。
 - `test_*.py`、`check_docker.py` 和 `check*_ui.py` 使用临时数据。`preview.py` 仅供回环演示。
+- `quick_capture.py` 负责个人快记配对、请求防重和限时确认，`quick_ai.py` 负责按授权调用模型及核对支付状态，`quick_takeaway.py` 兼容旧版外卖预览，`payment_push.py` 处理提交后的灵动岛通知。iPhone 入口见 `ios-native/quick_template.py`、`ios-native/Shared/` 和 `ios-native/Island/`。
 
 ## 跨端资源
 

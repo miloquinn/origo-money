@@ -37,22 +37,13 @@ export const code = (name, label, extra) => ({
 });
 
 let serial = 0;
-function field({ name, label, hint, check, trim, choices, checks, id = `x-${++serial}`, type = 'text', ...attrs }) {
+function field({ name, label, hint, check, trim, choices, control, id = `x-${++serial}`, type = 'text', ...attrs }) {
   const error = h('p', { id: `${id}-error`, class: 'field-error' });
-  if (checks) {
-    const boxes = checks.map(([key, text, checked]) => {
-      const box = h('input', { type: 'checkbox', name: key, checked: Boolean(checked) });
-      return { key, box, node: h('label', { class: 'check compact' }, box, h('span', {}, text)) };
-    });
-    return {
-      name, input: boxes[0]?.box,
-      read: () => Object.fromEntries(boxes.map(x => [x.key, x.box.checked])),
-      valid(value) { const message = check?.(value) || ''; error.textContent = message; return !message; },
-      node: h('div', { class: 'field', 'data-field': name }, h('label', {}, label),
-        h('div', { class: 'check-grid' }, boxes.map(x => x.node)),
-        hint && h('p', { id: `${id}-hint`, class: 'field-hint' }, hint), error)
-    };
-  }
+  if (control) return {
+    name, get input() { return control.input; }, read: control.read,
+    valid() { const message = control.check(); error.textContent = message; return !message; },
+    node: h('div', { 'data-field': name }, control.node, error)
+  };
   const input = choices ? h('select',{id,name},choices.map(([value,label]) => h('option',{value},label))) : h('input', { id, name, type, 'aria-describedby': `${hint ? `${id}-hint ` : ''}${id}-error`, ...attrs });
   const mark = message => {
     error.textContent = message;

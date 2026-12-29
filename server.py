@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 import agent_api
 import assistant
 import books
+import quick_capture
 from accounts import Accounts, init_profiles, migrate
 from ledger import Entry, money, paid_by, parse
 
@@ -78,7 +79,7 @@ def add(conn, item, source, receipt=None, *, uid, book=0, device=None):
     )
 
 
-def recognize(text):
+def recognize(text, *, allow_ai=True):
     if detail := assistant.refund_detail(text):
         message = detail["text"].split("。")[0]
         if message.startswith("付款 ¥"):
@@ -141,7 +142,8 @@ def recognize(text):
     category = "其他"
     url = os.getenv("MONEY_AI_URL", "")
     if (
-        url.startswith("https://")
+        allow_ai
+        and url.startswith("https://")
         and os.getenv("MONEY_AI_KEY")
         and os.getenv("MONEY_AI_MODEL")
     ):
@@ -192,6 +194,34 @@ def recognize(text):
         raise HTTPException(422, "识别结果有误，请手动记账") from None
 
 
+def save_capture(con, uid, device_id, key, item):
+    if con.execute(
+        "select 1 from entries where user_id=? and book_id=0 and receipt=?",
+        (uid, key),
+    ).fetchone():
+        return None
+    if con.execute(
+        "select 1 from entries where user_id=? and book_id=0 and cents=? and kind=? and deleted=0 and abs(unixepoch(time)-unixepoch(?))<=case when merchant=? then 90 else 60 end",
+        (uid, item.cents, item.kind, item.time, item.merchant),
+    ).fetchone():
+        raise HTTPException(409, "可能重复，未记入。若确有两笔，请在记元里手动补记")
+    if item.category == "其他":
+        previous = con.execute(
+            """select coalesce(a.original,e.category) from entries e
+          left join agent_previous_category a on a.entry_id=e.id
+          left join agent_original_match m on m.entry_id=e.id
+          where user_id=? and book_id=0 and e.source!='agent' and coalesce(m.prev_merchant,e.merchant)=? and coalesce(m.prev_kind,e.kind)='expense'
+          and coalesce(a.original,e.category)!='其他' and deleted=0 order by coalesce(m.prev_time,e.time) desc,id desc limit 1""",
+            (
+                uid,
+                item.merchant,
+            ),
+        ).fetchone()
+        if previous:
+            item.category = previous[0]
+    return add(con, item, "shortcut", key, uid=uid, device=device_id)
+
+
 def create_app(folder=None, *, hosted=None):
     folder = Path(folder or os.getenv("MONEY_DIR", ROOT / "data"))
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -229,6 +259,7 @@ def create_app(folder=None, *, hosted=None):
         books.initialize(con)
         agent_api.initialize(con)
         init_profiles(con)
+        quick_capture.initialize(con)
         migrated = con.execute("SELECT 1 FROM core_profiles WHERE user_id=1").fetchone()
         if bool(migrated) != (hosted is not None):
             raise RuntimeError("账号模式与管理员迁移状态不一致，请核对服务入口")
@@ -247,6 +278,7 @@ def create_app(folder=None, *, hosted=None):
         }
 
     assistant.attach(app, accounts)
+    quick_capture.attach(app, accounts, recognize, save_capture)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -261,7 +293,9 @@ def create_app(folder=None, *, hosted=None):
                         raise HTTPException(
                             403, "自动化使用令牌绑定的账本，请勿附带账本头"
                         )
-                    if request.url.path.startswith(agent_api.PREFIX + "/"):
+                    if quick_capture.is_shortcut(request):
+                        quick_capture.guard(accounts, request)
+                    elif request.url.path.startswith(agent_api.PREFIX + "/"):
                         await run_in_threadpool(agent_api.guard, accounts, request)
                     else:
                         await run_in_threadpool(accounts.guard, request)
@@ -310,6 +344,8 @@ def create_app(folder=None, *, hosted=None):
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
+        if quick_capture.is_shortcut(request):
+            return failure(422, quick_capture.invalid_message(request, exc))
         if request.url.path.startswith("/api/oauth/"):
             return failure(422, "请核对授权请求参数")
         if request.url.path.startswith(("/api/auth/", "/api/account", "/api/admin")):
@@ -607,32 +643,6 @@ def create_app(folder=None, *, hosted=None):
                 return {"message": "该请求已处理"}
         item = recognize(body.text)
         with accounts.ledger(request, True, shortcut=True) as (con, uid):
-            if con.execute(
-                "select 1 from entries where user_id=? and book_id=0 and receipt=?",
-                (uid, key),
-            ).fetchone():
-                return {"message": "该请求已处理"}
-            if con.execute(
-                "select 1 from entries where user_id=? and book_id=0 and cents=? and kind=? and deleted=0 and abs(unixepoch(time)-unixepoch(?))<=case when merchant=? then 90 else 60 end",
-                (uid, item.cents, item.kind, item.time, item.merchant),
-            ).fetchone():
-                raise HTTPException(
-                    409, "可能重复，未记入。若确有两笔，请在记元里手动补记"
-                )
-            if item.category == "其他":
-                previous = con.execute(
-                    """select coalesce(a.original,e.category) from entries e
-                  left join agent_previous_category a on a.entry_id=e.id
-                  left join agent_original_match m on m.entry_id=e.id
-                  where user_id=? and book_id=0 and e.source!='agent' and coalesce(m.prev_merchant,e.merchant)=? and coalesce(m.prev_kind,e.kind)='expense'
-                  and coalesce(a.original,e.category)!='其他' and deleted=0 order by coalesce(m.prev_time,e.time) desc,id desc limit 1""",
-                    (
-                        uid,
-                        item.merchant,
-                    ),
-                ).fetchone()
-                if previous:
-                    item.category = previous[0]
             device_id = None
             bound = getattr(request.state, "shortcut_device", "")
             if bound and body.device_id and body.device_id != bound:
@@ -644,7 +654,8 @@ def create_app(folder=None, *, hosted=None):
                     (uid, device_id),
                 ).fetchone():
                     raise HTTPException(422, "请在记元中核对快捷指令的设备编号")
-            add(con, item, "shortcut", key, uid=uid, device=device_id)
+            if not save_capture(con, uid, device_id, key, item):
+                return {"message": "该请求已处理"}
             return {
                 "message": f"已记 ¥{item.cents / 100:.2f} · {item.merchant} · {item.category}"
             }

@@ -1,5 +1,5 @@
 import { $, h, icon, tile, avatar, setBusy } from './dom.js';
-import * as m from './model.js';
+import { grantPicker } from './grant.js';
 
 const root = $('#oauth-root');
 const params = new URLSearchParams(location.search);
@@ -43,111 +43,8 @@ function showLoginPrompt(title = '先登录记元', detail = '当前浏览器还
 function renderConsent(user, client, bookList) {
   waitingLogin = false;
   const name = user.display_name || user.username;
-  const nowMonth = m.thisMonth(), nowYear = nowMonth.slice(0, 4);
-  const modes = [
-    ['daily', 'edit', 'clay', '日常记账', '查看、新增和修改全部账本的流水与备注，不能删除。365 天有效。'],
-    ['readonly', 'ledger', 'blue', '本月只读', '只看个人账本本月的流水，看不到备注。30 天有效。'],
-    ['custom', 'settings', 'plum', '自定义', '自己选账本、时间、权限和有效期。']
-  ];
-  const radioInputs = {};
-  const modeGroup = h('div', { class: 'oauth-modes', role: 'radiogroup', 'aria-label': '授权方式' }, modes.map(([val, glyph, tone, title, desc]) => {
-    const input = h('input', { type: 'radio', name: 'mode', value: val, checked: val === 'daily' });
-    radioInputs[val] = input;
-    return h('label', { class: 'oauth-mode' },
-      tile(glyph, tone),
-      h('span', { class: 'oauth-mode-text' },
-        h('strong', {}, title, val === 'daily' && h('em', { class: 'oauth-pick' }, '推荐')),
-        h('small', { class: 'muted' }, desc)),
-      input
-    );
-  }));
-
-  const bookSel = h('select', { name: 'book_scope' }, [
-    h('option', { value: 'all', selected: true }, '全部账本'),
-    ...bookList.map(b => h('option', { value: String(b.id) }, `仅「${b.name}」`))
-  ]);
-  const timeSel = h('select', { name: 'time_scope' }, [
-    h('option', { value: 'all', selected: true }, '不限时间'),
-    h('option', { value: 'month' }, '指定月份'),
-    h('option', { value: 'year' }, '指定年份')
-  ]);
-  const monthInput = h('input', { type: 'month', name: 'month', value: nowMonth, placeholder: 'YYYY-MM' });
-  const yearInput = h('input', { type: 'number', name: 'year', value: nowYear, min: 1000, max: 9999 });
-  const row = (label, control, props) => h('label', { class: 'oauth-row', ...props }, h('span', {}, label), control);
-  const pick = select => h('span', { class: 'oauth-select' }, select, icon('down'));
-  const monthField = row('月份', monthInput, { hidden: true });
-  const yearField = row('年份', yearInput, { hidden: true });
-
-  const permDefs = [
-    ['can_create', '新增流水', true],
-    ['can_categorize', '整理分类', true],
-    ['can_edit', '修改流水和确认到账', true],
-    ['can_read_notes', '读取和修改备注', true],
-    ['can_delete', '删除流水', false]
-  ];
-  const permBoxes = {};
-  const permRows = permDefs.map(([key, label, def]) => {
-    const box = h('input', { type: 'checkbox', role: 'switch', class: 'switch', name: key, checked: def });
-    permBoxes[key] = box;
-    return row(label, box);
-  });
-  const hoursSel = h('select', { name: 'hours' }, [
-    [24, '24 小时'], [168, '7 天'], [720, '30 天'], [2160, '90 天'], [8760, '365 天']
-  ].map(([v, label]) => h('option', { value: String(v), selected: v === 8760 }, label)));
-
-  const customBox = h('div', { class: 'oauth-custom', hidden: true },
-    h('div', { class: 'oauth-rows' },
-      row('账本', pick(bookSel)),
-      row('时间', pick(timeSel)),
-      monthField,
-      yearField,
-      row('有效期', pick(hoursSel))),
-    h('div', { class: 'oauth-perms', role: 'group', 'aria-label': '允许的操作' },
-      h('p', { class: 'field-hint' }, '始终可以查看所选范围的流水，还允许：'),
-      h('div', { class: 'oauth-rows' }, permRows))
-  );
-
-  function syncTime() {
-    monthField.hidden = timeSel.value !== 'month';
-    yearField.hidden = timeSel.value !== 'year';
-  }
-  timeSel.addEventListener('change', syncTime);
-
-  permBoxes.can_edit.addEventListener('change', () => {
-    if (permBoxes.can_edit.checked) permBoxes.can_categorize.checked = true;
-  });
-  permBoxes.can_categorize.addEventListener('change', () => {
-    if (!permBoxes.can_categorize.checked) permBoxes.can_edit.checked = false;
-  });
-
-  function applyMode(next) {
-    customBox.hidden = next !== 'custom';
-    if (next === 'daily') {
-      bookSel.value = 'all';
-      timeSel.value = 'all';
-      permBoxes.can_create.checked = true;
-      permBoxes.can_categorize.checked = true;
-      permBoxes.can_edit.checked = true;
-      permBoxes.can_delete.checked = false;
-      permBoxes.can_read_notes.checked = true;
-      hoursSel.value = '8760';
-    } else if (next === 'readonly') {
-      bookSel.value = '0';
-      timeSel.value = 'month';
-      monthInput.value = nowMonth;
-      permBoxes.can_create.checked = false;
-      permBoxes.can_categorize.checked = false;
-      permBoxes.can_edit.checked = false;
-      permBoxes.can_delete.checked = false;
-      permBoxes.can_read_notes.checked = false;
-      hoursSel.value = '720';
-    }
-    syncTime();
-  }
-  for (const [val, input] of Object.entries(radioInputs)) {
-    input.addEventListener('change', () => { if (input.checked) applyMode(val); });
-  }
-  applyMode('daily');
+  const personal = bookList.find(b => b.id === 0) || { id: 0, name: '个人账本' };
+  const picker = grantPicker({ books: bookList.map(b => [b.id, b.name]), readonlyBook: personal, initial: 'daily' });
 
   const errEl = h('p', { class: 'field-error', role: 'alert' });
   const approveBtn = h('button', { type: 'submit', class: 'btn primary' }, '同意授权');
@@ -157,8 +54,7 @@ function renderConsent(user, client, bookList) {
   }, '拒绝');
 
   const form = h('form', { class: 'oauth-form', novalidate: true },
-    modeGroup,
-    customBox,
+    picker.node,
     h('p', { class: 'field-hint oauth-note' }, '可随时在记元「设置 → 智能体 / MCP 接入」撤销。'),
     h('div', { class: 'oauth-foot' }, errEl, h('div', { class: 'oauth-actions' }, cancelBtn, approveBtn))
   );
@@ -167,17 +63,8 @@ function renderConsent(user, client, bookList) {
     e.preventDefault();
     if (approveBtn.disabled) return;
     errEl.textContent = '';
-    const all_books = bookSel.value === 'all';
-    const book_id = all_books ? 0 : Number(bookSel.value);
-    const period = timeSel.value === 'all' ? 'all' : timeSel.value === 'year' ? yearInput.value.trim() : monthInput.value.trim();
-    if (timeSel.value === 'month' && !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) {
-      errEl.textContent = '请填写有效月份（YYYY-MM）。';
-      return;
-    }
-    if (timeSel.value === 'year' && !/^[1-9]\d{3}$/.test(period)) {
-      errEl.textContent = '请填写四位年份。';
-      return;
-    }
+    const invalid = picker.check();
+    if (invalid) { errEl.textContent = invalid; picker.input.focus(); return; }
     setBusy(approveBtn, true, '正在授权');
     cancelBtn.disabled = true;
     try {
@@ -188,15 +75,7 @@ function renderConsent(user, client, bookList) {
         code_challenge_method: codeChallengeMethod,
         ...(state !== null && { state }),
         ...(resource && { resource }),
-        book_id,
-        all_books,
-        month: period,
-        can_create: permBoxes.can_create.checked,
-        can_categorize: permBoxes.can_categorize.checked || permBoxes.can_edit.checked,
-        can_edit: permBoxes.can_edit.checked,
-        can_delete: permBoxes.can_delete.checked,
-        can_read_notes: permBoxes.can_read_notes.checked,
-        hours: Number(hoursSel.value)
+        ...picker.read()
       };
       const res = await fetch('/api/oauth/approve', {
         method: 'POST',
