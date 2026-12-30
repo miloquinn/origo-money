@@ -164,6 +164,10 @@ class AISettingsAndVisionTest {
 
         // 微信发红包与转账流程识别（仅在流程→收银台→返回聊天时触发）
         assertTrue(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewPrepareUI"))
+        assertTrue(PaymentWindowHint.isKindaContainerWindow(PaymentApp.Wechat, "com.tencent.mm.framework.app.UIPageFragmentActivity"))
+        assertFalse(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.framework.app.UIPageFragmentActivity"))
+        assertFalse(PaymentWindowHint.isPaymentResultWindow(PaymentApp.Wechat, "com.tencent.mm.framework.app.UIPageFragmentActivity"))
+        assertTrue(PaymentWindowHint.isFlowReturnWindow(PaymentApp.Wechat, "com.tencent.mm.ui.chatting.ChattingMainUI"))
         assertTrue(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.remittance.ui.RemittanceUI"))
         assertTrue(PaymentWindowHint.isCashierWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.wallet.pay.ui.WalletPayUI"))
         assertTrue(PaymentWindowHint.isFlowReturnWindow(PaymentApp.Wechat, "com.tencent.mm.ui.LauncherUI"))
@@ -172,5 +176,45 @@ class AISettingsAndVisionTest {
 
         assertNull(ServiceURL.baseError("https://api.deepseek.com/v1"))
         assertTrue(ServiceURL.baseError("https://api.deepseek.com/v1/chat/completions") != null)
+    }
+
+    @Test fun visionFlowPromoterPromotesConfirmedRedPacketOnlyWhenValid() {
+        val pendingRedPacket = VisionCaptureResult(
+            status = VisionStatus.PENDING,
+            summary = "待支付红包 ¥1.00",
+            drafts = listOf(ChatDraft(kind = "expense", amount = "1.00", date = "2026-12-30 11:41", merchant = "", category = "其他", note = "")),
+            usedModel = "元知 AI"
+        )
+        val promoted = VisionFlowPromoter.promoteIfConfirmed(pendingRedPacket, "LuckyMoneyNewPrepareUI")
+        assertEquals(VisionStatus.PAID, promoted.status)
+        assertEquals("微信红包", promoted.drafts[0].merchant)
+        assertEquals("人情往来", promoted.drafts[0].category)
+        assertEquals("微信发红包", promoted.drafts[0].note)
+
+        // invalid / 多笔 / 退款绝不误升为 paid
+        val invalid = pendingRedPacket.copy(status = VisionStatus.INVALID, drafts = emptyList())
+        assertEquals(VisionStatus.INVALID, VisionFlowPromoter.promoteIfConfirmed(invalid, "LuckyMoneyNewPrepareUI").status)
+
+        val refund = pendingRedPacket.copy(status = VisionStatus.REFUND)
+        assertEquals(VisionStatus.REFUND, VisionFlowPromoter.promoteIfConfirmed(refund, "LuckyMoneyNewPrepareUI").status)
+
+        val multi = pendingRedPacket.copy(drafts = listOf(pendingRedPacket.drafts[0], pendingRedPacket.drafts[0]))
+        assertEquals(VisionStatus.PENDING, VisionFlowPromoter.promoteIfConfirmed(multi, "LuckyMoneyNewPrepareUI").status)
+
+        // 发红包页未输出商户名时：普通识图保持严格过滤，已确认红包流程使用 defaultMerchant 兜底后可顺利升级为 paid
+        val emptyMerchantRaw = """{"status":"pending","summary":"待发送红包 ¥1.00","drafts":[{"kind":"expense","amount":"1.00","date":"2026-12-30 11:48","merchant":"","category":"其他","note":""}]}"""
+        val strictParsed = VisionJsonParser.parseVision(emptyMerchantRaw, companyBook = false, nowText = "2026-12-30 11:48", usedModel = "测试")
+        assertTrue(strictParsed.drafts.isEmpty())
+        val fallbackParsed = VisionJsonParser.parseVision(
+            emptyMerchantRaw,
+            companyBook = false,
+            nowText = "2026-12-30 11:48",
+            usedModel = "测试",
+            defaultMerchant = "微信红包"
+        )
+        val finalPromoted = VisionFlowPromoter.promoteIfConfirmed(fallbackParsed, "LuckyMoneyNewPrepareUI")
+        assertEquals(VisionStatus.PAID, finalPromoted.status)
+        assertEquals("微信红包", finalPromoted.drafts[0].merchant)
+        assertEquals("人情往来", finalPromoted.drafts[0].category)
     }
 }

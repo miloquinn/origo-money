@@ -67,6 +67,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                AutoBookkeeping.requestNotificationRebind(context)
                 a11yGranted = AutoBookkeeping.isAccessibilityEnabled(context)
                 notifGranted = AutoBookkeeping.isNotificationListenerEnabled(context)
                 postNotifGranted = AutoBookkeeping.hasPostNotificationsPermission(context)
@@ -147,6 +148,14 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             },
             onClick = ::openNotificationAccess
         )
+        if (enabled && (a11yGranted || notifGranted)) {
+            SettingRow(
+                title = "后台保活与耗电管理",
+                note = "升级或锁屏后若服务变为「已开启」而非「运行中」，请设为「完全允许后台行为 / 无限制」。",
+                value = "去设置",
+                onClick = ::openAppInfo
+            )
+        }
         if (Build.VERSION.SDK_INT >= 33 && notifGranted && !postNotifGranted) {
             SettingRow(
                 title = "允许记账提醒通知",
@@ -230,8 +239,13 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     }
     if (AutoBookkeeping.diagnosticLog.isNotEmpty()) {
         SettingGroup("最近识别与排查日志") {
-            AutoBookkeeping.diagnosticLog.take(6).forEach { entry ->
-                SettingRow(title = entry, trailing = null)
+            AutoBookkeeping.diagnosticLog.take(10).forEach { entry ->
+                androidx.compose.material3.Text(
+                    text = entry,
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                )
             }
             SettingRow("清空排查日志") { AutoBookkeeping.clearDiagnostics() }
         }

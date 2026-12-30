@@ -99,7 +99,11 @@ class RootActivity : ComponentActivity() {
             MoneyTheme(dark) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { CompositionLocalProvider(LocalCategoryIcons provides model.icons) { App(model) } } }
         }
     }
-    override fun onResume() { super.onResume(); model.wake() }
+    override fun onResume() {
+        super.onResume()
+        model.wake()
+        AutoBookkeeping.requestNotificationRebind(this)
+    }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
 
     private fun receive(intent: Intent?) {

@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.util.Base64
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.getValue
@@ -126,7 +127,7 @@ object AutoBookkeeping {
     var lastDiagnostic by mutableStateOf("")
         private set
 
-    /** 最近 12 条仅含时间、来源与窗口/状态原因的内存排查日志（不含任何聊天文字或金额）。 */
+    /** 最近 16 条仅含时间、来源与纯窗口类名/状态的内存排查日志（不含任何聊天文字、商户或金额）。 */
     var diagnosticLog by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -199,7 +200,7 @@ object AutoBookkeeping {
         val line = "$clock $source · $detail"
         onMain {
             lastDiagnostic = line
-            diagnosticLog = (listOf(line) + diagnosticLog).take(12)
+            diagnosticLog = (listOf(line) + diagnosticLog).take(16)
         }
     }
 
@@ -294,6 +295,25 @@ object AutoBookkeeping {
             Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
         }.getOrNull().orEmpty()
         return raw.split(':').any { ComponentName.unflattenFromString(it) == target }
+    }
+
+    @Volatile
+    private var lastNotificationRebindAtMs: Long = 0L
+
+    /** 已授权通知读取但升级/被系统回收导致未绑定（app=null）时，主动请求系统重绑监听服务。 */
+    fun requestNotificationRebind(context: Context) {
+        if (!AutoBookkeepingPrefs.isEnabled(context)) return
+        if (!isNotificationListenerEnabled(context)) return
+        if (notificationRunning) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNotificationRebindAtMs < 5_000L) return
+        lastNotificationRebindAtMs = now
+        runCatching {
+            NotificationListenerService.requestRebind(
+                ComponentName(context.applicationContext, AutoBookkeepingNotificationService::class.java)
+            )
+            recordDiagnostic("通知监听", "已请求系统重新绑定")
+        }
     }
 
     fun hasPostNotificationsPermission(context: Context): Boolean =

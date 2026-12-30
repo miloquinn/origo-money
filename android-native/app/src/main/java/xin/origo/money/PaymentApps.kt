@@ -36,7 +36,7 @@ object PaymentWindowHint {
         "LuckyMoneyDetailUI"
     )
 
-    // 发红包/转账等无独立结果页的发起界面（离开前必须经过收银台/密码弹窗才会触发回退截屏，避免取消时误截私聊）。
+    // 发红包/转账等无独立结果页的发起界面（离开前必须经过收银台/密码弹窗或 Kinda 支付容器才会触发回退截屏）。
     private val WECHAT_FLOW_CLASSES = listOf(
         "LuckyMoneyPrepareUI",
         "LuckyMoneyNewPrepareUI",
@@ -44,6 +44,12 @@ object PaymentWindowHint {
         "RemittanceUI",
         "RemittanceAdapterUI",
         "RemittanceOSUI"
+    )
+
+    // 微信 8.0+ Kinda 跨端支付容器：从发红包/转账流程进入时即视为拉起了收银台/密码页；
+    // 单独打开时不直接当成结果页，避免浏览钱包设置误截私聊。
+    private val WECHAT_KINDA_CLASSES = listOf(
+        "UIPageFragmentActivity"
     )
 
     private val WECHAT_CASHIER_CLASSES = listOf(
@@ -56,7 +62,8 @@ object PaymentWindowHint {
 
     private val WECHAT_RETURN_CLASSES = listOf(
         "LauncherUI",
-        "ChattingUI"
+        "ChattingUI",
+        "ChattingMainUI"
     )
 
     private val ALIPAY_RESULT_CLASSES = listOf(
@@ -102,6 +109,12 @@ object PaymentWindowHint {
         }
     }
 
+    fun isKindaContainerWindow(app: PaymentApp, className: String): Boolean {
+        if (className.isBlank()) return false
+        return app == PaymentApp.Wechat &&
+            WECHAT_KINDA_CLASSES.any { className.contains(it, ignoreCase = true) }
+    }
+
     fun isCashierWindow(app: PaymentApp, className: String): Boolean {
         if (className.isBlank()) return false
         return when (app) {
@@ -124,6 +137,60 @@ object PaymentWindowHint {
         className.contains("Dialog", ignoreCase = true) ||
             className.contains("BottomSheet", ignoreCase = true) ||
             className.contains("Popup", ignoreCase = true)
+
+    fun isLuckyMoneyFlowClass(className: String): Boolean =
+        className.contains("LuckyMoney", ignoreCase = true)
+
+    fun isRemittanceFlowClass(className: String): Boolean =
+        className.contains("Remittance", ignoreCase = true)
+}
+
+/**
+ * 微信发红包/转账二段式确认升级器：
+ * 聊天页气泡本身不含金额，因此只能在点击「塞钱进红包」后的加载过渡期将发起页小图暂存内存，
+ * 待收银台完成付款返回聊天页后才送视觉 AI；若 AI 按发起页形态判为 pending/review 且只有 1 笔有效草稿，
+ * 结合收银台已完成的系统事件将其升级为 paid，并补齐红包/转账默认商户与分类。
+ */
+object VisionFlowPromoter {
+    fun promoteIfConfirmed(result: VisionCaptureResult, flowClass: String): VisionCaptureResult {
+        if (result.drafts.size != 1) return result
+        if (result.status != VisionStatus.PAID &&
+            result.status != VisionStatus.PENDING &&
+            result.status != VisionStatus.REVIEW
+        ) {
+            return result
+        }
+        val d = result.drafts[0]
+        val cents = Money.parse(d.amount) ?: return result
+        if (cents <= 0L) return result
+        val isRedPacket = PaymentWindowHint.isLuckyMoneyFlowClass(flowClass)
+        val isRemittance = PaymentWindowHint.isRemittanceFlowClass(flowClass)
+        val merchant = d.merchant.trim().ifEmpty {
+            when {
+                isRedPacket -> "微信红包"
+                isRemittance -> "微信转账"
+                else -> d.merchant
+            }
+        }
+        val category = when {
+            isRedPacket && (d.category.isBlank() || d.category == "其他" || d.category == "转账") -> "人情往来"
+            isRemittance && (d.category.isBlank() || d.category == "其他") -> "转账"
+            else -> d.category
+        }
+        val note = d.note.trim().ifEmpty {
+            when {
+                isRedPacket -> "微信发红包"
+                isRemittance -> "微信转账"
+                else -> ""
+            }
+        }
+        val summary = if (isRedPacket) "已发出微信红包 ${Money.full(cents)}" else result.summary
+        return result.copy(
+            status = VisionStatus.PAID,
+            summary = summary,
+            drafts = listOf(d.copy(merchant = merchant, category = category, note = note))
+        )
+    }
 }
 
 /** 支付通知前置隐私门禁：只放行官方支付通知与可选银行动账短信/通知，绝不向 AI 发送普通聊天或验证码。 */
