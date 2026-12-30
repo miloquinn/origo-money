@@ -103,6 +103,7 @@ class RootActivity : ComponentActivity() {
         super.onResume()
         model.wake()
         AutoBookkeeping.requestNotificationRebind(this)
+        if (AutoBookkeeping.takeAccessibilityLoss(this)) model.toast = "无障碍已关闭，请到设置里重新开启"
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
 

@@ -32,6 +32,7 @@ object AutoBookkeepingPrefs {
     private const val KEY_FLOATING_TRIGGER = "floating_trigger"
     private const val KEY_APPS = "apps"
     private const val KEY_SMS = "sms_debit"
+    private const val KEY_WATCH_A11Y = "watch_accessibility"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -70,6 +71,13 @@ object AutoBookkeepingPrefs {
         if (enabled) next += app.id else next -= app.id
         prefs(context).edit().putStringSet(KEY_APPS, next).apply()
         AutoBookkeeping.activeService?.refreshTriggerVisibility()
+    }
+
+    /** 无障碍运行过就为 true，提醒过一次「已关闭」后置回 false，避免每次打开都弹。 */
+    fun isWatchingAccessibility(context: Context): Boolean = prefs(context).getBoolean(KEY_WATCH_A11Y, false)
+
+    fun watchAccessibility(context: Context, watch: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WATCH_A11Y, watch).apply()
     }
 
     /** 银行动账短信默认关闭，需用户显式开启。 */
@@ -196,7 +204,7 @@ object AutoBookkeeping {
     }
 
     fun recordDiagnostic(source: String, detail: String) {
-        val clock = Day.text(Day.now()).drop(11).take(5)
+        val clock = Day.text(Day.now()).drop(11)
         val line = "$clock $source · $detail"
         onMain {
             lastDiagnostic = line
@@ -283,6 +291,14 @@ object AutoBookkeeping {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         }.getOrNull().orEmpty()
         return raw.split(':').any { ComponentName.unflattenFromString(it) == target }
+    }
+
+    /** 部分系统清理后台时会连同无障碍一起关掉，应用自己无法恢复，只能提醒。每次关闭只返回一次 true。 */
+    fun takeAccessibilityLoss(context: Context): Boolean {
+        if (!AutoBookkeepingPrefs.isEnabled(context) || !AutoBookkeepingPrefs.isWatchingAccessibility(context)) return false
+        if (isAccessibilityEnabled(context)) return false
+        AutoBookkeepingPrefs.watchAccessibility(context, false)
+        return true
     }
 
     fun isNotificationListenerEnabled(context: Context): Boolean {

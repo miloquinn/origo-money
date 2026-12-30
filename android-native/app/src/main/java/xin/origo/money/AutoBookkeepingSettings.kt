@@ -39,7 +39,8 @@ internal fun autoBookkeepingStatus(context: Context): String {
     val a11y = AutoBookkeeping.isAccessibilityEnabled(context)
     val notif = AutoBookkeeping.isNotificationListenerEnabled(context)
     return when {
-        enabled && (a11y || notif) -> "已开启"
+        enabled && a11y -> "已开启"
+        enabled && notif -> "无障碍未开"
         enabled -> "待授权"
         else -> "未开启"
     }
@@ -148,10 +149,10 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             },
             onClick = ::openNotificationAccess
         )
-        if (enabled && (a11yGranted || notifGranted)) {
+        if (enabled) {
             SettingRow(
                 title = "后台保活与耗电管理",
-                note = "升级或锁屏后若服务变为「已开启」而非「运行中」，请设为「完全允许后台行为 / 无限制」。",
+                note = "系统清理后台时会关掉无障碍。请在最近任务里锁定记元，并允许自启动和完全后台行为。",
                 value = "去设置",
                 onClick = ::openAppInfo
             )

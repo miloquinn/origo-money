@@ -132,11 +132,13 @@ object PaymentWindowHint {
         }
     }
 
-    /** 微信发红包确认弹窗常为匿名 Dialog，结合当前是否已处于支付流程内判断是否拉起了确认框。 */
-    fun isLikelyDialogWindow(className: String): Boolean =
-        className.contains("Dialog", ignoreCase = true) ||
-            className.contains("BottomSheet", ignoreCase = true) ||
-            className.contains("Popup", ignoreCase = true)
+    fun payWindow(app: PaymentApp, className: String): PayWindow = when {
+        isPaymentFlowWindow(app, className) -> PayWindow.Prepare
+        isKindaContainerWindow(app, className) -> PayWindow.Kinda
+        isCashierWindow(app, className) -> PayWindow.Cashier
+        isFlowReturnWindow(app, className) -> PayWindow.Chat
+        else -> PayWindow.Other
+    }
 
     fun isLuckyMoneyFlowClass(className: String): Boolean =
         className.contains("LuckyMoney", ignoreCase = true)

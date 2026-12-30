@@ -171,7 +171,7 @@ class AISettingsAndVisionTest {
         assertTrue(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.remittance.ui.RemittanceUI"))
         assertTrue(PaymentWindowHint.isCashierWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.wallet.pay.ui.WalletPayUI"))
         assertTrue(PaymentWindowHint.isFlowReturnWindow(PaymentApp.Wechat, "com.tencent.mm.ui.LauncherUI"))
-        assertTrue(PaymentWindowHint.isLikelyDialogWindow("com.tencent.mm.ui.widget.dialog.CustomDialog"))
+        assertEquals(PayWindow.Other, PaymentWindowHint.payWindow(PaymentApp.Wechat, "com.tencent.mm.ui.widget.dialog.CustomDialog"))
         assertFalse(PaymentWindowHint.isCashierWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewPrepareUI"))
 
         assertNull(ServiceURL.baseError("https://api.deepseek.com/v1"))

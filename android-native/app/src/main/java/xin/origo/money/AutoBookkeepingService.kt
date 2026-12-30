@@ -43,7 +43,6 @@ class AutoBookkeepingService : AccessibilityService() {
         private const val AUTO_SETTLE_DELAY_MS = 650L
         private const val FLOW_RETURN_SETTLE_DELAY_MS = 180L
         private const val FLOW_CANCEL_GRACE_MS = 400L
-        private const val PAY_FLOW_TTL_MS = 30_000L
         private const val TILE_DISMISS_DELAY_MS = 420L
         private const val SCREENSHOT_HIDE_SETTLE_MS = 90L
         private const val AUTO_WINDOW_COOLDOWN_MS = 35_000L
@@ -69,11 +68,11 @@ class AutoBookkeepingService : AccessibilityService() {
     private var currentPkg: String = ""
     private var currentClass: String = ""
     private var lastTraceKey: String = ""
-    private var lastPayFlowPkg: String = ""
-    private var lastPayFlowClass: String = ""
-    private var lastPayFlowAtMs: Long = 0L
-    private var sawCashierInFlow: Boolean = false
+    private val payFlow = PayFlow()
     private var flowSeq: Long = 0L
+    private var snapshotSeq: Long = 0L
+    /** 序号不大于它的截图已作废，回调晚到也不能再用。 */
+    private var droppedSnapshotSeq: Long = 0L
     private var pendingFlowJpeg: ByteArray? = null
     private var pendingFlowSnapshotJob: Job? = null
     private var confirmedFlowTask: Runnable? = null
@@ -112,6 +111,7 @@ class AutoBookkeepingService : AccessibilityService() {
         super.onServiceConnected()
         AutoBookkeeping.activeService = this
         AutoBookkeeping.setServiceRunning(true)
+        AutoBookkeepingPrefs.watchAccessibility(this, true)
         overlay = AutoBookkeepingOverlay(this) { fp, cooldownMs ->
             if (fp != null && cooldownMs > 0L) recordFingerprintCooldown(fp, cooldownMs)
             refreshTriggerVisibility()
@@ -145,7 +145,7 @@ class AutoBookkeepingService : AccessibilityService() {
 
         if (pkg != currentPkg) {
             main.removeCallbacks(autoCaptureTask)
-            if (pkg != lastPayFlowPkg) clearPayFlow()
+            if (pkg != payFlow.pkg) clearPayFlow()
         }
         currentPkg = pkg
         if (cls.isNotBlank()) currentClass = cls
@@ -165,9 +165,7 @@ class AutoBookkeepingService : AccessibilityService() {
 
         val shortCls = cls.substringAfterLast('.').ifBlank { "未知窗口" }
         val now = SystemClock.elapsedRealtime()
-        if (lastPayFlowAtMs > 0L && now - lastPayFlowAtMs > PAY_FLOW_TTL_MS) {
-            clearPayFlow()
-        }
+        if (payFlow.expired(now)) clearPayFlow()
 
         // 1. 已知支付结果/账单详情页：直接延迟截屏交视觉 AI。
         if (PaymentWindowHint.isPaymentResultWindow(app, cls)) {
@@ -178,105 +176,60 @@ class AutoBookkeepingService : AccessibilityService() {
             return
         }
 
-        // 2. 微信发红包/转账发起页：
-        // 若此前已进入收银台，付款成功关闭收银台时会短暂闪回发起页约 18ms 再立即跳回聊天页；
-        // 因此改用 400ms 取消宽限，400ms 内回到聊天页则继续确认已付，真取消留在发起页才丢弃预存图。
-        if (PaymentWindowHint.isPaymentFlowWindow(app, cls)) {
-            lastTraceKey = ""
-            if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg && sawCashierInFlow) {
-                lastPayFlowAtMs = now
-                flowCancelTask?.let { main.removeCallbacks(it) }
+        // 2. 发红包、转账等没有结果页的付款流程，按窗口顺序判断，见 PayFlow。
+        val window = PaymentWindowHint.payWindow(app, cls)
+        val step = payFlow.on(window, pkg, shortCls, now, ::dropFlowSnapshot, ::hasPasswordFieldOnly)
+        if (step != PayStep.None) lastTraceKey = ""
+        // 取消计时只由「闪回填写页」启动，之后任何流程内的窗口变化都使它失效。
+        if (step != PayStep.None && step != PayStep.MaybeCancelled) stopFlowCancel()
+        when (step) {
+            PayStep.None -> Unit
+            PayStep.Started -> {
+                val what = if (window == PayWindow.Kinda) "进入Kinda容器" else "进入付款流程"
+                AutoBookkeeping.recordDiagnostic(app.label, "$what $shortCls")
+                return
+            }
+            PayStep.Resumed -> {
+                AutoBookkeeping.recordDiagnostic(app.label, "填写页再次出现，保留画面")
+                return
+            }
+            PayStep.Capture -> {
+                // 只截一帧压缩小图暂存内存，不上传、不落盘；付款完成才提交识别，取消则丢弃。
+                AutoBookkeeping.recordDiagnostic(app.label, "过渡窗口 $shortCls，预存金额画面")
+                captureFlowSnapshotInMemory(app.label)
+                return
+            }
+            PayStep.CashierOpened -> {
+                AutoBookkeeping.recordDiagnostic(app.label, "进入收银台 $shortCls")
+                return
+            }
+            PayStep.MaybeCancelled -> {
+                stopFlowCancel()
                 val expectedSeq = flowSeq
                 val cancelTask = Runnable {
                     flowCancelTask = null
                     if (expectedSeq != flowSeq) return@Runnable
                     clearPayFlow()
-                    lastPayFlowPkg = pkg
-                    lastPayFlowClass = shortCls
-                    lastPayFlowAtMs = SystemClock.elapsedRealtime()
-                    sawCashierInFlow = false
+                    payFlow.restart(pkg, shortCls, SystemClock.elapsedRealtime())
                     AutoBookkeeping.recordDiagnostic(app.label, "付款取消，已丢弃预存画面")
                 }
                 flowCancelTask = cancelTask
                 main.postDelayed(cancelTask, FLOW_CANCEL_GRACE_MS)
                 return
             }
-            clearPayFlow()
-            lastPayFlowPkg = pkg
-            lastPayFlowClass = shortCls
-            lastPayFlowAtMs = now
-            sawCashierInFlow = false
-            AutoBookkeeping.recordDiagnostic(app.label, "进入付款流程 $shortCls")
-            return
-        }
-
-        // 2b. 微信 8.0+ Kinda 支付容器（UIPageFragmentActivity）：
-        // 若已处在发红包/转账流程内（如 LuckyMoneyNewPrepareUI → k2 → UIPageFragmentActivity），即为拉起收银台/密码页；
-        // 若单独打开（如扫码或钱包），仅登记流程起点并等待弹窗/密码框确认。
-        if (PaymentWindowHint.isKindaContainerWindow(app, cls)) {
-            lastTraceKey = ""
-            flowCancelTask?.let { main.removeCallbacks(it) }
-            flowCancelTask = null
-            if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg) {
-                sawCashierInFlow = true
-                lastPayFlowAtMs = now
-                AutoBookkeeping.recordDiagnostic(app.label, "进入Kinda收银台 $shortCls")
-            } else {
+            PayStep.Abandoned -> {
                 clearPayFlow()
-                lastPayFlowPkg = pkg
-                lastPayFlowClass = shortCls
-                lastPayFlowAtMs = now
-                sawCashierInFlow = false
-                AutoBookkeeping.recordDiagnostic(app.label, "进入Kinda容器 $shortCls")
+                AutoBookkeeping.recordDiagnostic(app.label, "未付款，已返回 $shortCls")
+                return
             }
-            return
+            PayStep.Paid -> Unit
         }
 
-        // 3. 支付收银台或流程内的确认弹窗/密码框（仅判断布尔属性，绝不读输入文字）。
-        if (PaymentWindowHint.isCashierWindow(app, cls)) {
-            lastTraceKey = ""
-            flowCancelTask?.let { main.removeCallbacks(it) }
-            flowCancelTask = null
-            lastPayFlowPkg = pkg
-            if (lastPayFlowClass.isBlank()) lastPayFlowClass = shortCls
-            lastPayFlowAtMs = now
-            sawCashierInFlow = true
-            AutoBookkeeping.recordDiagnostic(app.label, "进入收银台 $shortCls")
-            return
-        }
-
-        // 3b. 微信发红包/转账点击「塞钱进红包」后的加载过渡弹窗（如 k2 / 混淆 Dialog），位于收银台弹出之前：
-        // 此时金额清晰可见且尚无密码框，仅截取一帧压缩小图暂存内存，绝不上传、不落盘；
-        // 只有后续收银台完成付款并跳回聊天页才提交给视觉 AI，取消则直接丢弃。
-        if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg && !sawCashierInFlow &&
-            !PaymentWindowHint.isFlowReturnWindow(app, cls)
-        ) {
-            lastTraceKey = ""
-            lastPayFlowAtMs = now
-            if (hasPasswordFieldOnly()) {
-                sawCashierInFlow = true
-                AutoBookkeeping.recordDiagnostic(app.label, "检测到密码框 $shortCls")
-            } else {
-                AutoBookkeeping.recordDiagnostic(app.label, "过渡窗口 $shortCls，预存金额画面")
-                captureFlowSnapshotInMemory(app.label)
-                if (PaymentWindowHint.isLikelyDialogWindow(shortCls)) {
-                    sawCashierInFlow = true
-                }
-            }
-            return
-        }
-
-        // 4. 从已进入收银台/密码框的发红包或转账流程返回聊天页：
-        // 优先直接用预存在内存中的发红包/转账金额画面交 AI 识别（绝不截私聊内容，且金额完整）；
-        // 仅非发红包流程且无预存图时才回退截取当前页。
-        if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg && sawCashierInFlow &&
-            PaymentWindowHint.isFlowReturnWindow(app, cls)
-        ) {
-            lastTraceKey = ""
-            flowCancelTask?.let { main.removeCallbacks(it) }
-            flowCancelTask = null
+        // 3. 走完收银台回到聊天页：用预存的金额画面识别，不截聊天内容；
+        // 只有非红包流程且没有预存画面时，才回退截取当前页。
+        if (step == PayStep.Paid) {
             if (confirmedFlowTask != null) return
-            val from = lastPayFlowClass.ifBlank { "付款流程" }
+            val from = payFlow.cls.ifBlank { "付款流程" }
             val expectedFlowSeq = flowSeq
             val sourceLabel = app.label
             AutoBookkeeping.recordDiagnostic(sourceLabel, "从 $from 返回 $shortCls，确认已付")
@@ -334,18 +287,24 @@ class AutoBookkeepingService : AccessibilityService() {
 
     private fun clearPayFlow() {
         flowSeq++
-        flowCancelTask?.let { main.removeCallbacks(it) }
-        flowCancelTask = null
+        stopFlowCancel()
         confirmedFlowTask?.let { main.removeCallbacks(it) }
         confirmedFlowTask = null
+        dropFlowSnapshot()
+        payFlow.reset()
+        lastTraceKey = ""
+    }
+
+    private fun stopFlowCancel() {
+        flowCancelTask?.let { main.removeCallbacks(it) }
+        flowCancelTask = null
+    }
+
+    private fun dropFlowSnapshot() {
+        droppedSnapshotSeq = snapshotSeq
         pendingFlowSnapshotJob?.cancel()
         pendingFlowSnapshotJob = null
         pendingFlowJpeg = null
-        lastPayFlowPkg = ""
-        lastPayFlowClass = ""
-        lastPayFlowAtMs = 0L
-        sawCashierInFlow = false
-        lastTraceKey = ""
     }
 
     /** 仅在发红包/转账点击提交的过渡期截取一帧小图暂存内存，不弹窗、不上传、不落盘；严禁截取含密码框画面。 */
@@ -355,7 +314,7 @@ class AutoBookkeepingService : AccessibilityService() {
             AutoBookkeeping.recordDiagnostic(sourceLabel, "检测到密码框，跳过预存")
             return
         }
-        val expectedFlowSeq = flowSeq
+        val shot = ++snapshotSeq
         hideEdgeTrigger()
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
@@ -369,7 +328,7 @@ class AutoBookkeepingService : AccessibilityService() {
                         buffer.close()
                     }
                     if (bitmap == null) return
-                    if (expectedFlowSeq != flowSeq || !serviceScope.isActive || isKeyguardLocked()) {
+                    if (shot <= droppedSnapshotSeq || !serviceScope.isActive || isKeyguardLocked()) {
                         if (!bitmap.isRecycled) bitmap.recycle()
                         return
                     }
@@ -382,7 +341,7 @@ class AutoBookkeepingService : AccessibilityService() {
                                 if (!bitmap.isRecycled) bitmap.recycle()
                             }
                         }
-                        if (expectedFlowSeq == flowSeq && jpeg != null) {
+                        if (shot > droppedSnapshotSeq && jpeg != null) {
                             pendingFlowJpeg = jpeg
                             AutoBookkeeping.recordDiagnostic(sourceLabel, "已预存金额画面(${jpeg.size / 1024}KB)")
                         }
@@ -390,7 +349,7 @@ class AutoBookkeepingService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    if (expectedFlowSeq == flowSeq) {
+                    if (shot > droppedSnapshotSeq) {
                         AutoBookkeeping.recordDiagnostic(sourceLabel, "预存画面受限($errorCode)")
                     }
                 }
