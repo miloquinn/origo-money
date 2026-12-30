@@ -22,7 +22,7 @@ enum class PaymentApp(
     }
 }
 
-/** 轻量级窗口类名白名单：仅用于判断是否切入已知付款结果页，不做任何屏幕文字抓取或正则解析。 */
+/** 轻量级窗口类名白名单：仅用于判断是否切入已知付款结果页或付款/红包流程，不做任何屏幕文字抓取或正则解析。 */
 object PaymentWindowHint {
     private val WECHAT_RESULT_CLASSES = listOf(
         "WalletPaidOrderUI",
@@ -36,6 +36,29 @@ object PaymentWindowHint {
         "LuckyMoneyDetailUI"
     )
 
+    // 发红包/转账等无独立结果页的发起界面（离开前必须经过收银台/密码弹窗才会触发回退截屏，避免取消时误截私聊）。
+    private val WECHAT_FLOW_CLASSES = listOf(
+        "LuckyMoneyPrepareUI",
+        "LuckyMoneyNewPrepareUI",
+        "LuckyMoneyBusiPrepareUI",
+        "RemittanceUI",
+        "RemittanceAdapterUI",
+        "RemittanceOSUI"
+    )
+
+    private val WECHAT_CASHIER_CLASSES = listOf(
+        "WalletPayUI",
+        "WCPayCashier",
+        "PayPwd",
+        "PwdInput",
+        "Cashier"
+    )
+
+    private val WECHAT_RETURN_CLASSES = listOf(
+        "LauncherUI",
+        "ChattingUI"
+    )
+
     private val ALIPAY_RESULT_CLASSES = listOf(
         "PayResultActivity",
         "MspResultActivity",
@@ -44,6 +67,12 @@ object PaymentWindowHint {
         "PaymentResultActivity",
         "CashierResultActivity",
         "TransferResultActivity"
+    )
+
+    private val ALIPAY_FLOW_CLASSES = listOf(
+        "MspCashierActivity",
+        "CashierActivity",
+        "PayActivity"
     )
 
     private val GENERIC_RESULT_HINTS = listOf(
@@ -63,9 +92,41 @@ object PaymentWindowHint {
             else -> GENERIC_RESULT_HINTS.any { className.contains(it, ignoreCase = true) }
         }
     }
+
+    fun isPaymentFlowWindow(app: PaymentApp, className: String): Boolean {
+        if (className.isBlank()) return false
+        return when (app) {
+            PaymentApp.Wechat -> WECHAT_FLOW_CLASSES.any { className.contains(it, ignoreCase = true) }
+            PaymentApp.Alipay -> ALIPAY_FLOW_CLASSES.any { className.contains(it, ignoreCase = true) }
+            else -> false
+        }
+    }
+
+    fun isCashierWindow(app: PaymentApp, className: String): Boolean {
+        if (className.isBlank()) return false
+        return when (app) {
+            PaymentApp.Wechat -> WECHAT_CASHIER_CLASSES.any { className.contains(it, ignoreCase = true) }
+            PaymentApp.Alipay -> ALIPAY_FLOW_CLASSES.any { className.contains(it, ignoreCase = true) }
+            else -> false
+        }
+    }
+
+    fun isFlowReturnWindow(app: PaymentApp, className: String): Boolean {
+        if (className.isBlank()) return false
+        return when (app) {
+            PaymentApp.Wechat -> WECHAT_RETURN_CLASSES.any { className.contains(it, ignoreCase = true) }
+            else -> false
+        }
+    }
+
+    /** 微信发红包确认弹窗常为匿名 Dialog，结合当前是否已处于支付流程内判断是否拉起了确认框。 */
+    fun isLikelyDialogWindow(className: String): Boolean =
+        className.contains("Dialog", ignoreCase = true) ||
+            className.contains("BottomSheet", ignoreCase = true) ||
+            className.contains("Popup", ignoreCase = true)
 }
 
-/** 支付通知前置隐私门禁：只放行官方支付通知与可选银行动账短信，绝不向 AI 发送普通聊天或验证码。 */
+/** 支付通知前置隐私门禁：只放行官方支付通知与可选银行动账短信/通知，绝不向 AI 发送普通聊天或验证码。 */
 object NotificationGate {
     val SMS_PACKAGES = setOf(
         "com.android.mms",
@@ -74,10 +135,25 @@ object NotificationGate {
         "com.coloros.mms"
     )
 
-    private val WECHAT_EXACT_TITLES = setOf("微信支付", "服务通知", "微信支付凭证")
-    private val WECHAT_SUMMARY_PREFIX = Regex("""^(?:\[\d+条]\s*)?(?:微信支付|服务通知)\s*[:：]""")
+    val BANK_PACKAGES = setOf(
+        "com.icbc",
+        "com.chinamworld.main",
+        "com.android.bankabc",
+        "com.chinamworld.bocmbci",
+        "cmb.pb",
+        "com.bankcomm.Bankcomm",
+        "com.yitong.mbank.psbc",
+        "com.cgbchina.xpt",
+        "com.ecitic.bank.mobile",
+        "com.cebbank.mobile.cemb",
+        "cn.com.spdb.mobilebank.per",
+        "com.pingan.paces.ccms"
+    )
+
+    private val WECHAT_EXACT_TITLES = setOf("微信支付", "服务通知", "微信支付凭证", "微信零钱", "零钱通")
+    private val WECHAT_SUMMARY_PREFIX = Regex("""^(?:\[\d+条]\s*)?(?:微信支付|服务通知|微信零钱|零钱通)\s*[:：]""")
     private val APP_OFFICIAL_TITLES = mapOf(
-        PaymentApp.Alipay to Regex("支付宝|付款|支付|账单|交易|动账|花呗|余额宝|网商|退款|转账|扣款|通知|消息助手"),
+        PaymentApp.Alipay to Regex("支付宝|付款|支付|账单|交易|动账|花呗|余额宝|网商|退款|转账|扣款|红包|通知|消息助手"),
         PaymentApp.Douyin to Regex("抖音支付|抖音月付|抖音商城|交易|付款|支付|扣款|退款|订单|账单"),
         PaymentApp.Taobao to Regex("淘宝|天猫|交易|付款|支付|扣款|退款|订单|账单"),
         PaymentApp.Pinduoduo to Regex("拼多多|多多钱包|多多支付|交易|付款|支付|扣款|退款|订单"),
@@ -89,12 +165,14 @@ object NotificationGate {
             "(?i)\\b(?:otp|cvv|passcode|verification\\s*code)\\b|" +
             "待支付|待付款|未支付|未付款|支付失败|付款失败|扣款失败|交易失败|消费失败|余额不足|账单已出|还款提醒|广告|满减|优惠券|抵用券|领红包|红包雨|促销|限时|点击领取|抽奖|签到"
     )
-    private val PAYMENT_SIGNAL = Regex("微信支付凭证|支付成功|付款成功|已支付|已付款|扣款成功|免密扣款|自动扣款|消费|支出|转账|退款|退回|付款|支付")
+    private val PAYMENT_SIGNAL = Regex(
+        "微信支付凭证|支付成功|付款成功|已支付|已付款|扣款成功|免密扣款|自动扣款|消费提醒|交易提醒|动账|红包|发出|扣费|零钱|消费|支出|转账|退款|退回|付款|支付"
+    )
 
     fun normalize(raw: String): String = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
 
     fun isSupportedPackage(pkg: String, includeSms: Boolean): Boolean =
-        PaymentApp.fromPackage(pkg) != null || (includeSms && pkg in SMS_PACKAGES)
+        PaymentApp.fromPackage(pkg) != null || (includeSms && (pkg in SMS_PACKAGES || pkg in BANK_PACKAGES))
 
     /** 微信通知前置按标题拦截，绝不读取普通好友或群聊正文。 */
     fun isWechatTitleAllowed(titleRaw: String): Boolean {
@@ -104,10 +182,10 @@ object NotificationGate {
 
     /** 检查是否值得交由 AI 解析的支付通知（通过隐私门禁 + 含明确支付信号）。 */
     fun shouldSendToAI(pkg: String, titleRaw: String, bodyRaw: String, includeSms: Boolean): Boolean {
-        val isSms = pkg in SMS_PACKAGES
-        if (isSms && !includeSms) return false
+        val isSmsOrBank = pkg in SMS_PACKAGES || pkg in BANK_PACKAGES
+        if (isSmsOrBank && !includeSms) return false
         val app = PaymentApp.fromPackage(pkg)
-        if (app == null && !isSms) return false
+        if (app == null && !isSmsOrBank) return false
 
         val title = normalize(titleRaw)
         val body = normalize(bodyRaw)

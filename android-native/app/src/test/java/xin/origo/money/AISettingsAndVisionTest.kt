@@ -115,13 +115,18 @@ class AISettingsAndVisionTest {
         assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "张三", "我刚支付成功了 88 元", includeSms = false))
         assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "微信", "张三：刚才消费了 50 元", includeSms = false))
 
-        // 官方微信支付通知放行
+        // 官方微信支付与零钱通知放行（含红包/发出）
         assertTrue(NotificationGate.isWechatTitleAllowed("微信支付"))
+        assertTrue(NotificationGate.isWechatTitleAllowed("微信零钱"))
         assertTrue(NotificationGate.shouldSendToAI("com.tencent.mm", "微信支付", "微信支付凭证：已支付 ¥28.20，收款方示例餐厅", includeSms = false))
+        assertTrue(NotificationGate.shouldSendToAI("com.tencent.mm", "微信零钱", "发出红包 1.00 元", includeSms = false))
         assertTrue(NotificationGate.shouldSendToAI("com.tencent.mm", "微信", "[2条]微信支付: 已支付 ¥12.00", includeSms = false))
 
-        // 微信多行混合摘要绝对拦截（防止泄露普通聊天行）
+        // 微信多行混合摘要与普通好友聊天（即使含红包字样）绝对拦截
         assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "微信", "[2条]微信支付: 已支付 ¥12.00\n张三: 今晚吃饭吗", includeSms = false))
+        assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "张三", "我刚发了 1 元红包", includeSms = false))
+        assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "微信支付", "好友领红包活动点击领取", includeSms = false))
+        assertFalse(NotificationGate.shouldSendToAI("com.tencent.mm", "微信支付", "整点红包雨抽奖", includeSms = false))
 
         // 非微信应用的普通私聊/好友消息拦截，仅放行官方支付/账单通知
         assertFalse(NotificationGate.shouldSendToAI("com.eg.android.AlipayGphone", "老王", "刚给你转账 50 元", includeSms = false))
@@ -136,9 +141,11 @@ class AISettingsAndVisionTest {
         assertFalse(NotificationGate.shouldSendToAI("com.eg.android.AlipayGphone", "支付宝", "您有一笔待付款订单 ¥19.90", includeSms = false))
         assertFalse(NotificationGate.shouldSendToAI("com.eg.android.AlipayGphone", "支付宝", "限时满减优惠券点击领取消费立减", includeSms = false))
 
-        // 银行动账短信仅在 includeSms=true 时放行，验证码短信始终拦截
+        // 银行动账短信与主流银行 App 通知仅在 includeSms=true 时放行，验证码始终拦截
         assertFalse(NotificationGate.shouldSendToAI("com.oplus.mms", "95588", "您尾号1234卡支出人民币25.00元", includeSms = false))
         assertTrue(NotificationGate.shouldSendToAI("com.oplus.mms", "95588", "您尾号1234卡支出人民币25.00元", includeSms = true))
+        assertFalse(NotificationGate.shouldSendToAI("cmb.pb", "招商银行", "动账提醒：消费 1.00 元", includeSms = false))
+        assertTrue(NotificationGate.shouldSendToAI("cmb.pb", "招商银行", "动账提醒：消费 1.00 元", includeSms = true))
         assertFalse(NotificationGate.shouldSendToAI("com.oplus.mms", "95588", "您尾号1234卡消费验证码 889911", includeSms = true))
     }
 
@@ -149,11 +156,20 @@ class AISettingsAndVisionTest {
         assertEquals("", obj.optNonNullString("missing"))
     }
 
-    @Test fun paymentWindowHintMatchesResultScreensOnly() {
+    @Test fun paymentWindowHintMatchesResultScreensAndRedPacketFlow() {
         assertTrue(PaymentWindowHint.isPaymentResultWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.wallet_core.ui.WalletPaidOrderUI"))
         assertTrue(PaymentWindowHint.isPaymentResultWindow(PaymentApp.Alipay, "com.alipay.android.msp.ui.views.MspResultActivity"))
         assertFalse(PaymentWindowHint.isPaymentResultWindow(PaymentApp.Wechat, "com.tencent.mm.ui.LauncherUI"))
         assertFalse(PaymentWindowHint.isPaymentResultWindow(PaymentApp.Alipay, "com.eg.android.AlipayGphone.AlipayLogin"))
+
+        // 微信发红包与转账流程识别（仅在流程→收银台→返回聊天时触发）
+        assertTrue(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewPrepareUI"))
+        assertTrue(PaymentWindowHint.isPaymentFlowWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.remittance.ui.RemittanceUI"))
+        assertTrue(PaymentWindowHint.isCashierWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.wallet.pay.ui.WalletPayUI"))
+        assertTrue(PaymentWindowHint.isFlowReturnWindow(PaymentApp.Wechat, "com.tencent.mm.ui.LauncherUI"))
+        assertTrue(PaymentWindowHint.isLikelyDialogWindow("com.tencent.mm.ui.widget.dialog.CustomDialog"))
+        assertFalse(PaymentWindowHint.isCashierWindow(PaymentApp.Wechat, "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewPrepareUI"))
+
         assertNull(ServiceURL.baseError("https://api.deepseek.com/v1"))
         assertTrue(ServiceURL.baseError("https://api.deepseek.com/v1/chat/completions") != null)
     }

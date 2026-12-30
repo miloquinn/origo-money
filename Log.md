@@ -1,5 +1,13 @@
 # 开发记录
 
+## 2026-12-30 · Android 1.11.0（24）发红包与银行动账识别补齐、官网 2 步灵动岛更新
+
+- 原因：微信发红包从发起页弹出收银台后直接退回聊天页，不经过独立结果页；通知门禁也缺少「红包 / 零钱」与主流银行官方 App 动账覆盖；官网 `#auto` 区域与下载模板仍为旧版 3 步说明。
+- 改动：
+  - `android-native/`（`versionCode` `23 → 24`，保持 `1.11.0`）：在 `PaymentApps.kt` 与 `AutoBookkeepingService.kt` 新增微信发红包/转账三段状态机（发起页 → 收银台/确认弹窗或仅布尔值 `isPassword` → 返回聊天页），仅拉起过收银台/确认框才触发一次截屏交视觉 AI（取消绝不误截私聊）；`NotificationGate` 补入 `微信零钱` / `零钱通` 标题、`红包|发出|扣费|零钱|动账|消费提醒|交易提醒` 信号及主流银行 App 包名（共用默认关闭的「银行动账短信与通知」开关，继续严拦私聊、多行摘要、领红包、红包雨与验证码）；`AutoBookkeeping.kt` 与 `AutoBookkeepingSettings.kt` 新增仅存内存的最近 12 条排查日志（不含文字/商户/金额，退出即清空）；`AISettingsAndVisionTest.kt` 补充相应回归测试。
+  - 官网说明与快捷指令下载包同步升级至 2 步后台 `LiveActivityIntent` 灵动岛版本（详情与回滚点见私有运维仓日志）。
+- 验证：19 项 Android 单元测试（`AISettingsAndVisionTest` 7、`LedgerTest` 10、`ServerPolicyTest` 2）通过；`deploy/build-android.sh` 与 `deploy/check_packages.py` 签名及无凭据包检通过（`out/money-compose.apk`，2.2 MB）。安卓测试机当前未在线连接，待上线后增量覆盖安装并实测。
+
 ## 2026-12-29 · 视觉识图内存直传提速、iOS 1.11.0（32）2 步灵动岛快记与 App 内液态玻璃浮卡
 
 - 原因：此前官方站视觉识图需经云对象存储双程中转，额外增加约 7–8 秒往返耗时；同时 iOS 固定半屏弹窗底部留白冗余、触发快捷指令需切出当前支付 App，且本地临时截图缺乏硬性上限与孤儿清理兜底。

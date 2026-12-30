@@ -41,6 +41,8 @@ import kotlinx.coroutines.withContext
 class AutoBookkeepingService : AccessibilityService() {
     companion object {
         private const val AUTO_SETTLE_DELAY_MS = 650L
+        private const val FLOW_RETURN_SETTLE_DELAY_MS = 950L
+        private const val PAY_FLOW_TTL_MS = 25_000L
         private const val TILE_DISMISS_DELAY_MS = 420L
         private const val SCREENSHOT_HIDE_SETTLE_MS = 90L
         private const val AUTO_WINDOW_COOLDOWN_MS = 35_000L
@@ -58,6 +60,10 @@ class AutoBookkeepingService : AccessibilityService() {
     private var captureSeq: Long = 0L
     private var currentPkg: String = ""
     private var currentClass: String = ""
+    private var lastPayFlowPkg: String = ""
+    private var lastPayFlowClass: String = ""
+    private var lastPayFlowAtMs: Long = 0L
+    private var sawCashierInFlow: Boolean = false
     private var screenReceiverRegistered = false
     private var edgeTriggerView: View? = null
     private var edgeTriggerParams: WindowManager.LayoutParams? = null
@@ -69,9 +75,11 @@ class AutoBookkeepingService : AccessibilityService() {
         val app = PaymentApp.fromPackage(pkg) ?: return@Runnable
         if (!AutoBookkeepingPrefs.isEnabled(this) || !AutoBookkeepingPrefs.isAutoCaptureEnabled(this)) return@Runnable
         if (!AutoBookkeepingPrefs.isAppEnabled(this, app)) return@Runnable
-        if (!PaymentWindowHint.isPaymentResultWindow(app, cls)) return@Runnable
         val key = "$pkg|$cls"
-        if (isWindowCoolingDown(key)) return@Runnable
+        if (isWindowCoolingDown(key)) {
+            AutoBookkeeping.recordDiagnostic(app.label, "冷却跳过 ${cls.substringAfterLast('.')}")
+            return@Runnable
+        }
         recordWindowCooldown(key, AUTO_WINDOW_COOLDOWN_MS)
         startVisionCapture(manual = false, sourceLabel = app.label)
     }
@@ -123,6 +131,7 @@ class AutoBookkeepingService : AccessibilityService() {
 
         if (pkg != currentPkg) {
             main.removeCallbacks(autoCaptureTask)
+            if (pkg != lastPayFlowPkg) clearPayFlow()
         }
         currentPkg = pkg
         if (cls.isNotBlank()) currentClass = cls
@@ -131,18 +140,76 @@ class AutoBookkeepingService : AccessibilityService() {
         if (app == null || pkg == packageName || !AutoBookkeepingPrefs.isEnabled(this) ||
             !AutoBookkeepingPrefs.isAppEnabled(this, app) || !AutoBookkeeping.hasSessionHint(this)
         ) {
+            clearPayFlow()
             hideEdgeTrigger()
             return
         }
 
         refreshTriggerVisibility()
 
-        if (AutoBookkeepingPrefs.isAutoCaptureEnabled(this) &&
-            PaymentWindowHint.isPaymentResultWindow(app, cls)
-        ) {
+        if (!AutoBookkeepingPrefs.isAutoCaptureEnabled(this)) return
+
+        val shortCls = cls.substringAfterLast('.').ifBlank { "未知窗口" }
+        val now = SystemClock.elapsedRealtime()
+        if (lastPayFlowAtMs > 0L && now - lastPayFlowAtMs > PAY_FLOW_TTL_MS) {
+            clearPayFlow()
+        }
+
+        // 1. 已知支付结果/账单详情页：直接延迟截屏交视觉 AI。
+        if (PaymentWindowHint.isPaymentResultWindow(app, cls)) {
+            clearPayFlow()
+            AutoBookkeeping.recordDiagnostic(app.label, "命中结果页 $shortCls")
             main.removeCallbacks(autoCaptureTask)
             main.postDelayed(autoCaptureTask, AUTO_SETTLE_DELAY_MS)
+            return
         }
+
+        // 2. 微信发红包/转账发起页：仅登记状态，等待真正弹出收银台/密码框后再在返回时触发。
+        if (PaymentWindowHint.isPaymentFlowWindow(app, cls)) {
+            lastPayFlowPkg = pkg
+            lastPayFlowClass = shortCls
+            lastPayFlowAtMs = now
+            sawCashierInFlow = false
+            AutoBookkeeping.recordDiagnostic(app.label, "进入付款流程 $shortCls")
+            return
+        }
+
+        // 3. 支付收银台或流程内的确认弹窗/密码框（仅判断布尔属性，绝不读输入文字）。
+        if (PaymentWindowHint.isCashierWindow(app, cls)) {
+            lastPayFlowPkg = pkg
+            if (lastPayFlowClass.isBlank()) lastPayFlowClass = shortCls
+            lastPayFlowAtMs = now
+            sawCashierInFlow = true
+            AutoBookkeeping.recordDiagnostic(app.label, "进入收银台 $shortCls")
+            return
+        }
+
+        if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg &&
+            (PaymentWindowHint.isLikelyDialogWindow(cls) || hasPasswordFieldOnly())
+        ) {
+            lastPayFlowAtMs = now
+            sawCashierInFlow = true
+            AutoBookkeeping.recordDiagnostic(app.label, "检测到确认弹窗 $shortCls")
+            return
+        }
+
+        // 4. 从已进入收银台/密码框的发红包或转账流程返回聊天页：延迟截屏一次交 AI 判定（取消未进收银台绝不截聊天）。
+        if (lastPayFlowAtMs > 0L && lastPayFlowPkg == pkg && sawCashierInFlow &&
+            PaymentWindowHint.isFlowReturnWindow(app, cls)
+        ) {
+            val from = lastPayFlowClass.ifBlank { "付款流程" }
+            clearPayFlow()
+            AutoBookkeeping.recordDiagnostic(app.label, "从 $from 返回 $shortCls，准备识别")
+            main.removeCallbacks(autoCaptureTask)
+            main.postDelayed(autoCaptureTask, FLOW_RETURN_SETTLE_DELAY_MS)
+        }
+    }
+
+    private fun clearPayFlow() {
+        lastPayFlowPkg = ""
+        lastPayFlowClass = ""
+        lastPayFlowAtMs = 0L
+        sawCashierInFlow = false
     }
 
     override fun onInterrupt() {
@@ -198,8 +265,10 @@ class AutoBookkeepingService : AccessibilityService() {
     fun resetSessionState() {
         main.post {
             cancelPendingWork()
+            clearPayFlow()
             windowCooldowns.clear()
             fingerprintCooldowns.clear()
+            AutoBookkeeping.clearDiagnostics()
             hideEdgeTrigger()
             overlay?.dismissImmediate()
         }
@@ -459,6 +528,37 @@ class AutoBookkeepingService : AccessibilityService() {
     private fun resultFingerprint(result: VisionCaptureResult): String? {
         val d = result.drafts.firstOrNull() ?: return null
         return listOf(result.status.wire, d.kind, d.amount, d.merchant, d.date.take(16)).joinToString("|")
+    }
+
+    /** 仅检查密码框布尔标记以判断支付弹窗，绝不读取任何文本内容。 */
+    private fun hasPasswordFieldOnly(): Boolean {
+        val root = try { rootInActiveWindow } catch (_: RuntimeException) { null } ?: return false
+        try {
+            var visited = 0
+            fun walk(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+                if (node == null || depth > 24 || visited >= 400) return false
+                visited++
+                if (!node.isVisibleToUser) return false
+                if (node.isPassword) return true
+                val count = node.childCount
+                for (i in 0 until count) {
+                    val child = try { node.getChild(i) } catch (_: RuntimeException) { null }
+                    if (child != null) {
+                        try {
+                            if (walk(child, depth + 1)) return true
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            if (Build.VERSION.SDK_INT < 33) runCatching { child.recycle() }
+                        }
+                    }
+                }
+                return false
+            }
+            return walk(root, 0)
+        } finally {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 33) runCatching { root.recycle() }
+        }
     }
 
     /** 仅检查密码框或聚焦输入框以保护隐私，绝不读取任何文字内容。 */

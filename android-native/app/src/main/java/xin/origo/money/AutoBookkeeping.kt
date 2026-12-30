@@ -126,6 +126,10 @@ object AutoBookkeeping {
     var lastDiagnostic by mutableStateOf("")
         private set
 
+    /** 最近 12 条仅含时间、来源与窗口/状态原因的内存排查日志（不含任何聊天文字或金额）。 */
+    var diagnosticLog by mutableStateOf<List<String>>(emptyList())
+        private set
+
     /** 每次退出、切换账号或换站时同步递增，防止异步提交或刷新串号。 */
     @Volatile
     var sessionEpoch: Long = 0L
@@ -193,7 +197,17 @@ object AutoBookkeeping {
     fun recordDiagnostic(source: String, detail: String) {
         val clock = Day.text(Day.now()).drop(11).take(5)
         val line = "$clock $source · $detail"
-        onMain { lastDiagnostic = line }
+        onMain {
+            lastDiagnostic = line
+            diagnosticLog = (listOf(line) + diagnosticLog).take(12)
+        }
+    }
+
+    fun clearDiagnostics() {
+        onMain {
+            lastDiagnostic = ""
+            diagnosticLog = emptyList()
+        }
     }
 
     private fun serverAndStoreName(context: Context): Pair<String, String> {

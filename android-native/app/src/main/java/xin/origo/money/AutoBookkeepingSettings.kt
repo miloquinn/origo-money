@@ -208,8 +208,8 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             }
         }
         AiSwitchRow(
-            title = "银行动账短信",
-            note = "默认关闭，需开启通知读取；过滤验证码与广告后交 AI 提取。",
+            title = "银行动账短信与通知",
+            note = "默认关闭，需开启通知读取；覆盖银行短信与主流银行官方 App，过滤验证码与广告后交 AI 提取。",
             checked = smsEnabled,
             enabled = enabled && notifGranted
         ) { next ->
@@ -228,8 +228,13 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             }
         }
     }
-    if (AutoBookkeeping.lastDiagnostic.isNotBlank()) {
-        SettingNote("最近识别：${AutoBookkeeping.lastDiagnostic}")
+    if (AutoBookkeeping.diagnosticLog.isNotEmpty()) {
+        SettingGroup("最近识别与排查日志") {
+            AutoBookkeeping.diagnosticLog.take(6).forEach { entry ->
+                SettingRow(title = entry, trailing = null)
+            }
+            SettingRow("清空排查日志") { AutoBookkeeping.clearDiagnostics() }
+        }
     }
     SettingNote("使用你在「设置 → AI 模型」中排好的识图模型优先级与自动回退规则，默认记入个人账本。也支持直接用「系统分享 → 记元」识别相册截图。")
 
