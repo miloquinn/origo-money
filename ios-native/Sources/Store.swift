@@ -689,7 +689,7 @@ final class EditorModel: Identifiable {
     init(store: Store, entry: Entry? = nil) { self.store = store; book = store.book; fill(entry) }
 
     private func fill(_ entry: Entry?) {
-        base = entry; conflict = nil; error = nil; tried = false
+        base = entry; conflict = nil; error = nil; tried = false; replaced = [:]
         kind = entry?.kind ?? .expense
         amount = entry.map { Money.input($0.cents) } ?? ""
         merchant = entry?.merchant ?? ""; category = entry?.category ?? ""; note = entry?.note ?? ""
@@ -728,12 +728,37 @@ final class EditorModel: Identifiable {
     func notify(_ text: String) { store.toast = text }
     /// 可选分类：常用的在前，正在用的一定列出。
     var categories: [String] {
+        let known = known(kind), all = known + unusedCategories.filter { !known.contains($0) }, current = trim(category)
+        return current.isEmpty || all.contains(current) ? all : all + [current]
+    }
+    /// 编辑页上直接点选的常用分类，正在用的一定在内。
+    var quickCategories: [String] {
+        let top = Array(categories.prefix(9)), current = trim(category)
+        return current.isEmpty || top.contains(current) ? top : top.dropLast(top.count == 9 ? 1 : 0) + [current]
+    }
+    private func known(_ kind: Kind) -> [String] {
         let counts = Dictionary(grouping: store.entries.filter { $0.kind == kind }, by: \.category).mapValues(\.count)
         let used = counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
         let presets = book.id == 0 ? kind.presets : kind == .income ? ["主营业务收入","其他收入"] : kind == .expense ? ["服务器与算力","管理费用","财务费用"] : kind.presets
-        let known = used + presets.filter { !used.contains($0) }
-        let all = known + unusedCategories.filter { !known.contains($0) }, current = trim(category)
-        return current.isEmpty || all.contains(current) ? all : all + [current]
+        return used + presets.filter { !used.contains($0) }
+    }
+    /// 换类型时被清掉的分类，换回来就还原。
+    @ObservationIgnored private var replaced: [Kind: String] = [:]
+    /// 换类型。原分类不属于新类型就清空，再按商家带出或由用户重选。
+    func change(to next: Kind) {
+        guard next != kind else { return }
+        let current = trim(category)
+        let shared = kind.sharing.contains(next)
+        for same in kind.sharing { replaced[same] = category }
+        kind = next
+        // 已经清空时也要走到还原，否则换回原类型找不回分类。
+        if !current.isEmpty, shared || suits(current, next) { return }
+        category = replaced[next] ?? ""
+        suggestCategory()
+    }
+    /// 新建后没用过的分类各类型都能用。
+    private func suits(_ name: String, _ kind: Kind) -> Bool {
+        kind.sharing.contains { known($0).contains(name) } || unusedCategories.contains(name)
     }
     /// 同一商家沿用最近一次的分类，已经填过就不动。
     func suggestCategory() {

@@ -1,6 +1,7 @@
 package xin.origo.money
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,9 +22,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -31,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,14 +61,19 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -91,22 +102,15 @@ fun EditorScreen(model: MoneyModel, e: Editor) {
         e.conflict?.let { ConflictCard(model, e, it) }
         e.error?.let { Notice(it, error = true) }
         if (e.receivable) Awaiting(e) { focus.clearFocus(); e.receiveNow(); received = true }
-        else {
-            val kinds = Kind.entries.filter { e.book.id != 0L || it != Kind.SalesReturn }
-            TapChoices(kinds.map { it.label }, kinds.indexOf(e.kind), !e.busy) { e.kind = kinds[it] }
-            if (received && e.kind == Kind.Income) Text("已改为收入，时间为现在，保存后生效。", fontSize = 13.sp, color = c.onSurfaceVariant)
-        }
-        Amount(e)
-        // 填完商家后，分类还空着就直接去选。
-        fun next() { e.suggestCategory(); focus.clearFocus(); if (e.category.isBlank()) picking = true }
+        AmountHero(e, received && e.kind == Kind.Income)
+        QuickCategories(e) { focus.clearFocus(); picking = true }
         Panel(padding = PaddingValues(0.dp)) {
-            FormField("商家或对象", e.merchant, { e.merchant = it }, e.merchantError.takeIf { e.tried }, !e.busy, "请填写", next = { next() }) { e.suggestCategory() }
-            SettingRule()
-            FormPick("分类", e.category, "请选择", e.categoryError.takeIf { e.tried }, !e.busy, if (e.category.isBlank()) null else { { CategoryIcon(e.category, 24.dp) } }) { focus.clearFocus(); picking = true }
+            StackField(Icons.Shop, "商家或对象", e.merchant, { e.merchant = it }, e.merchantError.takeIf { e.tried }, !e.busy, "请填写", lines = 3, single = true) { e.suggestCategory() }
             SettingRule()
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val text = Day.text(e.time)
-                Text("时间", Modifier.semantics { contentDescription = "北京时间" }, fontSize = 16.sp, color = c.onSurfaceVariant, maxLines = 1, softWrap = false)
+                Icon(Icons.Clock, null, Modifier.padding(end = 14.dp).size(22.dp), tint = c.onSurfaceVariant)
+                Text("时间", fontSize = 16.sp, color = c.onSurface, maxLines = 1, softWrap = false)
                 // 字号放大后放不下时，时刻换到下一行，日期本身不折断。
                 FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
                     Pick(Day.name(text.take(10), e.time.year != Day.now().year), "修改日期", !e.busy) { focus.clearFocus(); ask = Ask.Date }
@@ -114,7 +118,7 @@ fun EditorScreen(model: MoneyModel, e: Editor) {
                 }
             }
             SettingRule()
-            FormField("备注", e.note, { e.note = it }, e.noteError, !e.busy, "可不填", lines = 6)
+            StackField(Icons.Note, "备注", e.note, { e.note = it }, e.noteError, !e.busy, "可不填", lines = 6)
         }
         if (e.pending) SecondaryButton("标为已核对", enabled = !e.busy) { focus.clearFocus(); e.markReviewed() }
         else if (e.reviewed) Text("保存后标为已核对。", fontSize = 14.sp, color = c.onSurfaceVariant)
@@ -213,20 +217,110 @@ private fun DuplicateSide(label: String, f: Fields, device: String) {
     }
 }
 
+private val Kind.icon get() = when (this) {
+    Kind.Expense -> Icons.Out
+    Kind.Income -> Icons.In
+    Kind.Refund, Kind.SalesReturn -> shapes.getValue(CategoryGroup.Refund)
+    Kind.Transfer -> shapes.getValue(CategoryGroup.Transfer)
+}
+private val Kind.tone get() = when (this) {
+    Kind.Expense -> CategoryTone.Clay
+    Kind.Income -> CategoryTone.Ochre
+    Kind.Refund -> CategoryTone.Teal
+    Kind.Transfer -> CategoryTone.Blue
+    Kind.SalesReturn -> CategoryTone.Plum
+}
+private val Kind.hint get() = when (this) {
+    Kind.Expense -> "花出去的钱"
+    Kind.Income -> "收到的钱"
+    Kind.Refund -> "花出去又退回的钱"
+    Kind.Transfer -> "自己账户间转，不算收支"
+    Kind.SalesReturn -> "退给客户的钱"
+}
+@Composable private fun CategoryTone.inkColor() = Color(if (LocalTones.current.dark) darkInk else ink)
+@Composable private fun CategoryTone.softColor() = Color(if (LocalTones.current.dark) darkSoft else soft)
+
+/** 金额卡片跟着分类走，还没选分类时跟着类型。 */
 @Composable
-private fun Amount(e: Editor) {
+private fun AmountHero(e: Editor, received: Boolean) {
+    val c = MaterialTheme.colorScheme; val name = e.category.trim()
+    val group = CategoryGroup.of(name, LocalCategoryIcons.current[name])
+    val tone = if (name.isEmpty()) e.kind.tone else group?.tone ?: CategoryTone.Plain
+    val ink = tone.inkColor(); val soft by animateColorAsState(tone.softColor(), label = "tone")
+    Column(Modifier.fillMaxWidth().clip(CardShape).background(soft).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Mark(48.dp, c.surfaceContainerLow, ink, if (name.isEmpty()) e.kind.icon else shapes[group], name)
+            Spacer(Modifier.weight(1f))
+            if (!e.receivable) KindMenu(e)
+        }
+        Amount(e, ink)
+        if (received) Text("已改为收入，时间为现在，保存后生效。", fontSize = 13.sp, color = ink)
+    }
+}
+
+/** 类型点开再选，误触不会直接改掉。 */
+@Composable
+private fun KindMenu(e: Editor) {
+    val c = MaterialTheme.colorScheme; val focus = LocalFocusManager.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.clip(CircleShape).background(c.surfaceContainerLow).clickable(!e.busy, onClickLabel = "更换类型", role = Role.DropdownList) { focus.clearFocus(); open = true }
+            .semantics(mergeDescendants = true) { contentDescription = "类型"; stateDescription = e.kind.label }.heightIn(min = 48.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Icon(e.kind.icon, null, Modifier.size(18.dp), tint = e.kind.tone.inkColor())
+            Text(e.kind.label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = c.onSurface)
+            Icon(Icons.Down, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
+        }
+        DropdownMenu(open, { open = false }, shape = CardShape, containerColor = c.surfaceContainerLow, offset = DpOffset(0.dp, 6.dp)) {
+            for (kind in Kind.entries) if (e.book.id != 0L || kind != Kind.SalesReturn) DropdownMenuItem({
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    Text(kind.label, fontSize = 16.sp, color = c.onSurface)
+                    Text(kind.hint, fontSize = 13.sp, color = c.onSurfaceVariant)
+                }
+            }, { open = false; e.change(kind) }, Modifier.semantics { selected = kind == e.kind },
+                leadingIcon = { Mark(36.dp, kind.tone.softColor(), kind.tone.inkColor(), kind.icon) },
+                trailingIcon = { if (kind == e.kind) Icon(Icons.Check, null, Modifier.size(20.dp), tint = c.primary) })
+        }
+    }
+}
+
+/** 常用分类直接点，其余在“全部”里搜索或新建。字号放大时减少列数。 */
+@Composable
+private fun QuickCategories(e: Editor, all: () -> Unit) {
+    val c = MaterialTheme.colorScheme; val focus = LocalFocusManager.current; val names = e.quickCategories
+    Panel(padding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = "分类" }) {
+            val columns = (maxWidth / (60.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f))).toInt().coerceIn(3, 10).let { if (it in 6..9) 5 else it }
+            Column {
+                (names + null).chunked(columns).forEach { line ->
+                    Row(Modifier.fillMaxWidth()) {
+                        line.forEach { name ->
+                            Box(Modifier.weight(1f), Alignment.TopCenter) {
+                                if (name == null) CategoryCell("全部", false, { if (!e.busy) all() }) { Mark(44.dp, LocalTones.current.track, c.onSurfaceVariant, shapes[CategoryGroup.Other]) }
+                                else { val on = name == e.category.trim(); CategoryCell(name, on, { if (!e.busy) { focus.clearFocus(); e.category = name } }) { CategoryIcon(name, 44.dp, on) } }
+                            }
+                        }
+                        repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+        if (e.tried) e.categoryError?.let { Text(it, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = c.error, fontSize = 13.sp) }
+    }
+}
+
+@Composable
+private fun Amount(e: Editor, ink: Color) {
     val c = MaterialTheme.colorScheme; val request = remember { FocusRequester() }
     LaunchedEffect(e) { if (e.base == null && e.amount.isEmpty()) request.requestFocus() }
     val error = e.amountError.takeIf { e.tried }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("¥", Modifier.padding(end = 8.dp), style = Serif.copy(fontSize = 30.sp), color = c.onSurfaceVariant)
+            Text("¥", Modifier.padding(end = 8.dp), style = Serif.copy(fontSize = 30.sp), color = ink)
             BasicTextField(e.amount, { e.amount = it }, Modifier.weight(1f).focusRequester(request).semantics { contentDescription = "金额" }, enabled = !e.busy, singleLine = true,
-                textStyle = Serif.copy(fontSize = if (e.amount.length > 10) 36.sp else 50.sp, color = c.onSurface), cursorBrush = SolidColor(c.primary),
+                textStyle = Serif.copy(fontSize = if (e.amount.length > 10) 36.sp else 50.sp, color = ink), cursorBrush = SolidColor(ink),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                decorationBox = { field -> Box { if (e.amount.isEmpty()) Text("0.00", style = Serif.copy(fontSize = 50.sp), color = c.outline); field() } })
+                decorationBox = { field -> Box { if (e.amount.isEmpty()) Text("0.00", style = Serif.copy(fontSize = 50.sp), color = ink.copy(alpha = .4f)); field() } })
         }
-        MochiHorizontalDivider(thickness = 1.5.dp, color = if (error != null) c.error else c.outlineVariant)
         if (error != null) Text(error, Modifier.padding(top = 6.dp), color = c.error, fontSize = 13.sp)
     }
 }

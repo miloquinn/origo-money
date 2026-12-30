@@ -17,8 +17,15 @@ enum class Kind(val key: String, val label: String, val presets: List<String>) {
     Transfer("transfer", "转账", listOf("转账")),
     SalesReturn("sales_return","销退",listOf("销售退款"));
 
+    /** 分类通用的类型。退款冲减原来的支出，两者共用分类。 */
+    val sharing: List<Kind> get() = if (this == Expense || this == Refund) listOf(Expense, Refund) else listOf(this)
+
     companion object { fun of(key: String) = entries.first { it.key == key } }
 }
+
+/** 换类型后的分类：适用就保留，否则还原这个类型上次的分类，没有就留空重选。已经清空时也要能还原。 */
+internal fun categoryAfterChange(current: String, remembered: String?, fits: (String) -> Boolean) =
+    if (current.isNotEmpty() && fits(current)) current else remembered.orEmpty()
 
 data class Book(val id: Long, val name: String, val company: Boolean) {
     val type get() = if (company) "公司" else "个人"

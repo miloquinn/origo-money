@@ -8,59 +8,49 @@ struct EditorView: View {
     @State private var received = false
     @State private var picking = false
     @FocusState private var focus: Field?
+    @Environment(Store.self) private var store
+    @ScaledMetric(relativeTo: .body) private var column = 56.0
     private enum Field { case amount, merchant, note }
+    private var group: CategoryGroup? { CategoryGroup.of(model.category, chosen: store.icons[model.category]) }
+    /// 金额卡片跟着分类走，还没选分类时跟着类型。
+    private var tone: (ink: Color, soft: Color) { (model.category.isEmpty ? model.kind.tone : group?.tone ?? .plain).colors }
 
     var body: some View {
         NavigationStack {
             Form {
                 if let conflict = model.conflict { ConflictSection(model: model, conflict: conflict) }
                 if let error = model.error { Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Color.danger) }.listRowBackground(Color.card) }
+                // 个人账本是默认去处，只在别的账本里提醒。
+                if model.book.id != 0 {
+                    Label(model.book.name, systemImage: "book.closed").font(.subheadline.weight(.medium)).foregroundStyle(Color.quiet)
+                        .lineLimit(1).accessibilityLabel("所属账本：\(model.book.name)")
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                }
+                Section { amount }.listRowBackground(tone.soft)
+                if model.receivable { Section { awaiting }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()) }
                 Section {
-                    VStack(spacing: 18) {
-                        // 个人账本是默认去处，只在别的账本里提醒。
-                        if model.book.id != 0 {
-                            Label(model.book.name, systemImage: "book.closed").font(.subheadline.weight(.medium)).foregroundStyle(Color.quiet)
-                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel("所属账本：\(model.book.name)")
-                        }
-                        if model.receivable { awaiting } else {
-                            Picker("类型", selection: $model.kind) { ForEach(Kind.allCases.filter { model.book.id != 0 || $0 != .salesReturn }) { Text($0.name).tag($0) } }.pickerStyle(.segmented)
-                            if received, model.kind == .income {
-                                Text("已改为收入，时间为现在，保存后生效。").font(.footnote).foregroundStyle(Color.quiet)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("¥").font(.system(size: 30, weight: .medium, design: .serif)).foregroundStyle(Color.quiet)
-                            TextField("0.00", text: $model.amount)
-                                .font(.system(size: 54, weight: .medium, design: .serif)).keyboardType(.decimalPad)
-                                .focused($focus, equals: .amount).minimumScaleFactor(0.5).accessibilityLabel("金额")
-                        }
-                        hint(model.amountError)
-                    }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)).listRowSeparator(.hidden)
+                    categories
+                    hint(model.categoryError)
+                }.listRowBackground(Color.card).listRowSeparator(.hidden)
 
                 Section {
-                    LabeledContent("商家或对象") {
-                        TextField("请填写", text: $model.merchant).multilineTextAlignment(.trailing).foregroundStyle(Color.ink)
-                            .focused($focus, equals: .merchant).submitLabel(.next)
-                            .onSubmit { model.suggestCategory(); focus = nil; if model.category.isEmpty { picking = true } }
+                    row("storefront", "商家或对象", .merchant) {
+                        // 编辑时单行输入，拼音组字和回车都交给系统；不在编辑时换行显示全名。
+                        let shown = focus != .merchant && !model.merchant.isEmpty
+                        ZStack(alignment: .leading) {
+                            TextField("请填写", text: $model.merchant).foregroundStyle(shown ? Color.clear : .ink)
+                                .focused($focus, equals: .merchant).submitLabel(.done).accessibilityLabel("商家或对象")
+                            if shown { Text(model.merchant).lineLimit(3).allowsHitTesting(false).accessibilityHidden(true) }
+                        }
                     }
                     hint(model.merchantError)
-                    Button { focus = nil; picking = true } label: {
-                        LabeledContent("分类") {
-                            HStack(spacing: 6) {
-                                if !model.category.isEmpty { CategoryIcon(model.category, size: 24) }
-                                Text(model.category.isEmpty ? "请选择" : model.category).foregroundStyle(model.category.isEmpty ? Color.quiet : .ink).multilineTextAlignment(.trailing)
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.quiet).accessibilityHidden(true)
-                            }
-                        }.contentShape(.rect)
-                    }.buttonStyle(.plain)
-                    hint(model.categoryError)
-                }.listRowBackground(Color.card).listRowSeparatorTint(.hairline)
-
-                Section {
-                    DatePicker("北京时间", selection: $model.date).environment(\.timeZone, Day.zone).environment(\.calendar, Day.calendar)
-                    TextField("备注（可不填）", text: $model.note, axis: .vertical).lineLimit(1...6).focused($focus, equals: .note)
+                    HStack(spacing: 14) {
+                        mark("clock")
+                        DatePicker("时间", selection: $model.date).environment(\.timeZone, Day.zone).environment(\.calendar, Day.calendar)
+                    }
+                    row("text.alignleft", "备注", .note) {
+                        TextField("可不填", text: $model.note, axis: .vertical).lineLimit(1...6).focused($focus, equals: .note).accessibilityLabel("备注")
+                    }
                     hint(model.noteError)
                     if model.pending {
                         Button("标为已核对", systemImage: "checkmark.circle") { focus = nil; model.markReviewed() }
@@ -77,7 +67,8 @@ struct EditorView: View {
                         }
                 }
             }
-            .ledgerList().disabled(model.busy).scrollDismissesKeyboard(.interactively)
+            .ledgerList().listSectionSpacing(16).contentMargins(.top, 8, for: .scrollContent)
+            .disabled(model.busy).scrollDismissesKeyboard(.interactively)
             .navigationTitle(model.receivable ? "待收款" : model.base == nil ? "记一笔" : "编辑流水").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -100,6 +91,87 @@ struct EditorView: View {
         .interactiveDismissDisabled(model.dirty || model.busy)
         .onChange(of: focus) { old, _ in if old == .merchant { model.suggestCategory() } }
         .onAppear { if model.base == nil, model.amount.isEmpty { focus = .amount } }
+    }
+
+    private var amount: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Group {
+                    if let symbol = model.category.isEmpty ? model.kind.symbol : group?.symbol { Image(systemName: symbol) } else { Text(model.category.prefix(1)) }
+                }
+                .font(.system(size: 21, weight: .medium)).foregroundStyle(tone.ink)
+                .frame(width: 48, height: 48).background(Color.card, in: .circle).accessibilityHidden(true)
+                Spacer()
+                if !model.receivable { kinds }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("¥").font(.system(size: 30, weight: .medium, design: .serif))
+                TextField("金额", text: $model.amount, prompt: Text("0.00").foregroundStyle(tone.ink.opacity(0.4)))
+                    .font(.system(size: 54, weight: .medium, design: .serif)).keyboardType(.decimalPad)
+                    .focused($focus, equals: .amount).minimumScaleFactor(0.5).accessibilityLabel("金额")
+            }.foregroundStyle(tone.ink)
+            hint(model.amountError)
+            if received, model.kind == .income {
+                Text("已改为收入，时间为现在，保存后生效。").font(.footnote).foregroundStyle(tone.ink)
+            }
+        }.padding(.vertical, 6)
+    }
+
+    /// 类型点开再选，误触不会直接改掉。
+    private var kinds: some View {
+        Menu {
+            ForEach(Kind.allCases.filter { model.book.id != 0 || $0 != .salesReturn }) { kind in
+                Toggle(isOn: Binding(get: { model.kind == kind }, set: { _ in focus = nil; withAnimation(.snappy) { model.change(to: kind) } })) {
+                    Text(kind.name)
+                    Text(kind.hint)
+                    // 系统菜单会把符号统一染色，这里保留各类型自己的颜色。
+                    if let icon = UIImage(systemName: kind.symbol)?.withTintColor(UIColor(kind.tone.colors.ink), renderingMode: .alwaysOriginal) { Image(uiImage: icon) }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: model.kind.symbol).font(.footnote.weight(.semibold)).foregroundStyle(model.kind.tone.colors.ink)
+                Text(model.kind.name).fontWeight(.medium).foregroundStyle(Color.ink)
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Color.quiet)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 44).background(Color.card, in: .capsule).contentShape(.capsule)
+        }
+        .buttonStyle(.plain).menuOrder(.fixed)
+        .accessibilityLabel("类型").accessibilityValue(model.kind.name)
+    }
+
+    /// 常用分类直接点，其余在“全部”里搜索或新建。
+    private var categories: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: column), spacing: 4, alignment: .top)], spacing: 14) {
+            ForEach(model.quickCategories, id: \.self) { name in
+                let on = name == model.category
+                Button { focus = nil; withAnimation(.snappy) { model.category = name } } label: {
+                    CategoryCell(title: name, on: on) { CategoryIcon(name, size: 46, selected: on) }
+                }.accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Button { focus = nil; picking = true } label: {
+                CategoryCell(title: "全部") {
+                    Image(systemName: "square.grid.2x2").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.quiet)
+                        .frame(width: 46, height: 46).background(Color.track, in: .circle)
+                }
+            }.accessibilityLabel("全部分类")
+        }
+        .buttonStyle(.plain).padding(.vertical, 6).listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+        .accessibilityElement(children: .contain).accessibilityLabel("分类")
+    }
+
+    private func mark(_ symbol: String) -> some View {
+        Image(systemName: symbol).foregroundStyle(Color.quiet).frame(width: 22).accessibilityHidden(true)
+    }
+    /// 小标签在上、内容在下，整行都能点进输入。
+    private func row(_ symbol: String, _ label: String, _ field: Field, @ViewBuilder content: () -> some View) -> some View {
+        HStack(spacing: 14) {
+            mark(symbol)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.footnote).foregroundStyle(Color.quiet).accessibilityHidden(true)
+                content().foregroundStyle(Color.ink)
+            }
+        }.contentShape(.rect).onTapGesture { focus = field }
     }
 
     /// 还没收到的钱。确认到账只改草稿，保存才写入账本。

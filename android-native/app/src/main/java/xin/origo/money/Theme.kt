@@ -164,6 +164,11 @@ object Icons {
     val Search = line("search", "M4.75 10.75a6 6 0 1 0 12 0a6 6 0 1 0-12 0M15.25 15.25l4.5 4.5")
     val Close = line("close", "m6 6 12 12M18 6 6 18")
     val Check = line("check", "m5 12.5 4.5 4.5L19 7.5")
+    val Shop = line("shop", "M4.5 10v9.5h15V10M3.5 9 5.5 4.5h13L20.5 9a2.85 2.85 0 0 1-5.65 0 2.85 2.85 0 0 1-5.7 0A2.85 2.85 0 0 1 3.5 9ZM10 19.5V14.5h4v5")
+    val Clock = line("clock", "M3.75 12a8.25 8.25 0 1 0 16.5 0a8.25 8.25 0 1 0-16.5 0M12 7.25V12l3 2")
+    val Note = line("note", "M4.5 6.5h15M4.5 12h15M4.5 17.5h9")
+    val Out = line("out", "M7 17 17 7M8.5 7H17v8.5")
+    val In = line("in", "M17 7 7 17M15.5 17H7V8.5")
     val File = line("file", "M13.5 3.75H7a1.75 1.75 0 0 0-1.75 1.75v13A1.75 1.75 0 0 0 7 20.25h10a1.75 1.75 0 0 0 1.75-1.75V9ZM13.5 3.75V9h5.25M8.75 13h6.5M8.75 16.5h4")
 }
 

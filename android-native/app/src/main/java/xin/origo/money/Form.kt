@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -53,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -70,46 +70,23 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiTextField
 
-/** 带描边的输入框不填底色，否则浮动标题的缺口会露出一块页面底色。 */
-
-/** 表单卡片里的一行：标题在左，内容在右，报错写在下方。 */
+/** 图标在左，小标题在上、内容在下。整行都能点进输入，长内容自动换行。 */
 @Composable
-internal fun FormRow(label: String, modifier: Modifier = Modifier, error: String? = null, content: @Composable RowScope.() -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Text(label, Modifier.padding(end = 16.dp), fontSize = 16.sp, lineHeight = 24.sp, color = c.onSurfaceVariant, maxLines = 1, softWrap = false)
-            content()
+internal fun StackField(icon: ImageVector, label: String, value: String, change: (String) -> Unit, error: String?, enabled: Boolean, hint: String, lines: Int, single: Boolean = false, blur: () -> Unit = {}) {
+    val c = MaterialTheme.colorScheme; val request = remember { FocusRequester() }; val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp, color = c.onSurface)
+    Row(Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, null, enabled) { request.requestFocus() }.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(22.dp), tint = c.onSurfaceVariant)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, Modifier.clearAndSetSemantics {}, fontSize = 13.sp, lineHeight = 18.sp, color = c.onSurfaceVariant)
+            // single 只换行显示，不接受换行符。
+            BasicTextField(value, { change(if (single) it.replace(Regex("[\\r\\n]+"), " ") else it) }, Modifier.fillMaxWidth().focusRequester(request).onFocusChanged { if (focused && !it.isFocused) blur(); focused = it.isFocused }.semantics { contentDescription = label },
+                enabled = enabled, maxLines = lines, textStyle = style, cursorBrush = SolidColor(c.primary),
+                keyboardOptions = KeyboardOptions(imeAction = if (single) ImeAction.Done else ImeAction.Default), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                decorationBox = { field -> Box(Modifier.fillMaxWidth()) { if (value.isEmpty()) Text(hint, style = style, color = c.onSurfaceVariant.copy(alpha = .7f)); field() } })
+            if (error != null) Text(error, color = c.error, fontSize = 13.sp)
         }
-        if (error != null) Text(error, Modifier.fillMaxWidth().padding(top = 4.dp), color = c.error, fontSize = 13.sp, textAlign = TextAlign.End)
-    }
-}
-
-/** 行内直接输入。单行靠右，换行后改为靠左。 */
-@Composable
-internal fun FormField(label: String, value: String, change: (String) -> Unit, error: String?, enabled: Boolean, hint: String = "", lines: Int = 1, next: (() -> Unit)? = null, blur: () -> Unit = {}) {
-    val c = MaterialTheme.colorScheme; val request = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }; var wrapped by remember { mutableStateOf(false) }
-    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp, color = c.onSurface, textAlign = if (wrapped) TextAlign.Start else TextAlign.End)
-    // 整行都能点进输入，标题不是死区。
-    FormRow(label, Modifier.clickable(remember { MutableInteractionSource() }, null, enabled) { request.requestFocus() }, error) {
-        BasicTextField(value, change, Modifier.weight(1f).focusRequester(request).onFocusChanged { if (focused && !it.isFocused) blur(); focused = it.isFocused }.semantics { contentDescription = label },
-            enabled = enabled, singleLine = lines == 1, maxLines = lines, textStyle = style, cursorBrush = SolidColor(c.primary), onTextLayout = { wrapped = it.lineCount > 1 },
-            keyboardOptions = KeyboardOptions(imeAction = if (next != null) ImeAction.Next else ImeAction.Default), keyboardActions = KeyboardActions(onNext = { next?.invoke() }),
-            decorationBox = { field -> Box(Modifier.fillMaxWidth(), Alignment.TopEnd) { if (value.isEmpty()) Text(hint, style = style, color = c.onSurfaceVariant.copy(alpha = .7f)); field() } })
-    }
-}
-
-/** 点开后再选的一行。 */
-@Composable
-internal fun FormPick(label: String, value: String, hint: String, error: String?, enabled: Boolean, icon: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    FormRow(label, Modifier.clickable(enabled, role = Role.Button, onClick = onClick), error) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-            icon?.invoke()
-            Text(value.ifEmpty { hint }, Modifier.weight(1f, false), fontSize = 16.sp, lineHeight = 24.sp, color = if (value.isEmpty()) c.onSurfaceVariant.copy(alpha = .7f) else c.onSurface, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Icon(Icons.Right, null, Modifier.padding(start = 6.dp, top = 3.dp).size(18.dp), tint = c.onSurfaceVariant)
     }
 }
 
@@ -121,7 +98,7 @@ internal fun SearchField(value: String, change: (String) -> Unit, hint: String, 
         keyboardOptions = KeyboardOptions(imeAction = action), keyboardActions = KeyboardActions { submit() })
 }
 
-private val shapes = CategoryGroup.entries.associateWith { line(it.name, it.path) }
+internal val shapes = CategoryGroup.entries.associateWith { line(it.name, it.path) }
 
 /** 当前账本里自选的分类图标：分类名 → 图标键。 */
 internal val LocalCategoryIcons = compositionLocalOf<Map<String, String>> { emptyMap() }
@@ -135,7 +112,7 @@ internal fun CategoryIcon(name: String, size: Dp, selected: Boolean = false, cho
 }
 
 @Composable
-private fun Mark(size: Dp, back: Color, ink: Color, icon: ImageVector?, name: String = "") {
+internal fun Mark(size: Dp, back: Color, ink: Color, icon: ImageVector?, name: String = "") {
     Box(Modifier.size(size).clip(CircleShape).background(back).clearAndSetSemantics {}, Alignment.Center) {
         if (icon != null) Icon(icon, null, Modifier.size(size * .54f), tint = ink)
         // 图标大小固定，首字不随系统字号变化。
@@ -232,8 +209,9 @@ internal fun CategorySheet(e: Editor, close: () -> Unit, pick: (String) -> Unit)
     }
 }
 
+/** 图标在上、名称在下的一格，编辑页和分类面板共用。 */
 @Composable
-private fun CategoryCell(name: String, on: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, icon: @Composable () -> Unit) {
+internal fun CategoryCell(name: String, on: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, icon: @Composable () -> Unit) {
     Column(Modifier.clip(RoundedCornerShape(16.dp)).combinedClickable(role = Role.Button, onLongClickLabel = if (onLongClick != null) "换图标" else null, onLongClick = onLongClick, onClick = onClick).semantics { selected = on }.padding(horizontal = 2.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         icon()
         Text(name, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)

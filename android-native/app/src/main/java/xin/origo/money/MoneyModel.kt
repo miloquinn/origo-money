@@ -782,6 +782,8 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
     /** 等用户核对的疑似重复，连同当时提交的内容。 */
     class DuplicateAsk(val data: Fields, val found: Duplicate)
     var duplicate by mutableStateOf<DuplicateAsk?>(null); private set
+    /** 换类型时被清掉的分类，换回来就还原。声明在 init 之前，fill 会用到。 */
+    private val replaced = mutableMapOf<Kind, String>()
     /** 本机在登录设备里的名称，还没读到时为空。 */
     val deviceName get() = model.account?.devices?.firstOrNull { it.current }?.name.orEmpty()
     var requestId = UUID.randomUUID().toString()
@@ -790,7 +792,7 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
 
     init { fill(entry) }
     private fun fill(entry: Entry?) {
-        base = entry; conflict = null; error = null; tried = false
+        base = entry; conflict = null; error = null; tried = false; replaced.clear()
         val f = entry?.fields
         kind = f?.kind ?: Kind.Expense
         amount = f?.let { Money.input(it.cents) }.orEmpty()
@@ -825,12 +827,33 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
     suspend fun saveCategory(name: String, icon: String) = model.saveCategory(book, name, icon)
     fun notify(text: String) { model.toast = text }
     /** 可选分类：常用的在前，正在用的一定列出。 */
-    val categories: List<String> get() {
+    val categories: List<String> get() = (known(kind) + unused + listOf(category.trim()).filter { it.isNotEmpty() }).distinct()
+    /** 编辑页上直接点选的常用分类，正在用的一定在内。 */
+    val quickCategories: List<String> get() {
+        val top = categories.take(9); val current = category.trim()
+        return if (current.isEmpty() || current in top) top else top.take(8) + current
+    }
+    private fun known(kind: Kind): List<String> {
         val used = model.entries.filter { it.fields.kind == kind }.groupingBy { it.fields.category }.eachCount().entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).map { it.key }
         val presets = if (book.id == 0L) kind.presets else when (kind) { Kind.Income -> listOf("主营业务收入", "其他收入"); Kind.Expense -> listOf("服务器与算力", "管理费用", "财务费用"); else -> kind.presets }
-        return (used + presets + unused + listOf(category.trim()).filter { it.isNotEmpty() }).distinct()
+        return (used + presets).distinct()
     }
+    /** 换类型。原分类不属于新类型就清空，再按商家带出或由用户重选。 */
+    fun change(next: Kind) {
+        if (next == kind) return
+        val current = category.trim()
+        val shared = next in kind.sharing
+        kind.sharing.forEach { replaced[it] = category }
+        kind = next
+        val kept = categoryAfterChange(current, replaced[next]) { shared || suits(it, next) }
+        if (kept == current && kept.isNotEmpty()) return
+        category = kept
+        suggestCategory()
+    }
+    /** 新建后没用过的分类各类型都能用。 */
+    private fun suits(name: String, kind: Kind) =
+        kind.sharing.any { name in known(it) } || name in unused
     /** 同一商家沿用最近一次的分类，已经填过就不动。 */
     fun suggestCategory() {
         if (category.isNotEmpty() || merchant.isBlank()) return

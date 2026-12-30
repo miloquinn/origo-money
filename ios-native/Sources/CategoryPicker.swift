@@ -34,6 +34,19 @@ struct CategoryIcon: View {
     }
 }
 
+/// 图标在上、名称在下的一格，编辑页和分类面板共用。
+struct CategoryCell<Icon: View>: View {
+    let title: String
+    var on = false
+    @ViewBuilder let icon: Icon
+    var body: some View {
+        VStack(spacing: 6) {
+            icon
+            Text(title).font(.footnote.weight(on ? .semibold : .regular)).foregroundStyle(Color.ink).lineLimit(1)
+        }.frame(maxWidth: .infinity).contentShape(.rect)
+    }
+}
+
 /// 选择分类，点一下就生效并收起。最后一格新建，长按换图标。常用的在前，一行五到六个。
 struct CategoryPicker: View {
     /// 正在新建或换图标的分类。name 为空表示新建，icon 为空表示按名称自动配。
@@ -75,11 +88,11 @@ struct CategoryPicker: View {
                 LazyVGrid(columns: columns(column), spacing: 12) {
                     ForEach(choice.matches, id: \.self) { name in
                         let on = name == trim(model.category)
-                        Button { choose(name) } label: { cell(name, on) { CategoryIcon(name, size: 46, selected: on) } }
+                        Button { choose(name) } label: { CategoryCell(title: name, on: on) { CategoryIcon(name, size: 46, selected: on) } }
                             .contextMenu { Button("换图标", systemImage: "paintbrush") { shape(name) } }
                             .accessibilityAddTraits(on ? .isSelected : [])
                     }
-                    Button { shape(nil) } label: { cell("新建", false) { plus } }
+                    Button { shape(nil) } label: { CategoryCell(title: "新建") { plus } }
                 }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 10)
                 Text("长按分类可换图标").font(.caption).foregroundStyle(Color.quiet).padding(.bottom, 16)
             }.scrollDismissesKeyboard(.immediately)
@@ -127,12 +140,6 @@ struct CategoryPicker: View {
             .frame(width: badge, height: badge).background(Color.track, in: .circle).accessibilityHidden(true)
     }
     private func columns(_ width: CGFloat) -> [GridItem] { [GridItem(.adaptive(minimum: width), spacing: 4, alignment: .top)] }
-    private func cell(_ title: String, _ on: Bool, @ViewBuilder icon: () -> some View) -> some View {
-        VStack(spacing: 6) {
-            icon()
-            Text(title).font(.footnote.weight(on ? .semibold : .regular)).foregroundStyle(Color.ink).lineLimit(1)
-        }.frame(maxWidth: .infinity).contentShape(.rect)
-    }
     private func trim(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func choose(_ name: String) { model.category = name; dismiss() }

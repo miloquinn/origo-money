@@ -17,6 +17,27 @@ enum Kind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 类型的图标、配色和说明，编辑页的类型菜单使用。
+extension Kind {
+    /// 分类通用的类型。退款冲减原来的支出，两者共用分类。
+    var sharing: [Kind] { self == .expense || self == .refund ? [.expense, .refund] : [self] }
+    var symbol: String {
+        switch self { case .expense: "arrow.up.right"; case .income: "arrow.down.left"; case .refund, .salesReturn: "arrow.uturn.backward"; case .transfer: "arrow.left.arrow.right" }
+    }
+    var tone: CategoryTone {
+        switch self { case .expense: .clay; case .income: .ochre; case .refund: .teal; case .transfer: .blue; case .salesReturn: .plum }
+    }
+    var hint: String {
+        switch self {
+        case .expense: "花出去的钱"
+        case .income: "收到的钱"
+        case .refund: "花出去又退回的钱"
+        case .transfer: "自己账户间转，不算收支"
+        case .salesReturn: "退给客户的钱"
+        }
+    }
+}
+
 /// 可编辑的内容。金额是整数分，时间是北京时间字符串，都不经过浮点或本机时区。
 struct Fields: Codable, Hashable {
     var time: String

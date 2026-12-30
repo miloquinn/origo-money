@@ -20,6 +20,15 @@ class LedgerTest {
         assertEquals("2025-12", Day.shift("2026-01", -1)); assertEquals("2027-01", Day.shift("2026-12", 1))
         assertEquals("12月27日 周日", Day.name("2026-12-27"))
     }
+    @Test fun categoryFollowsKind() {
+        fun fits(kind: Kind): (String) -> Boolean = { name -> kind.sharing.any { name in it.presets } }
+        assertEquals("", categoryAfterChange("餐饮", null, fits(Kind.Income)))
+        // 误选收入后换回支出，此时分类已空，仍要还原。
+        assertEquals("餐饮", categoryAfterChange("", "餐饮", fits(Kind.Expense)))
+        assertEquals("餐饮", categoryAfterChange("工资", "餐饮", fits(Kind.Expense)))
+        // 退款与支出共用分类，来回换都保留。
+        assertEquals("医疗", categoryAfterChange("医疗", null, fits(Kind.Refund))); assertEquals("", categoryAfterChange("", null, fits(Kind.Transfer)))
+    }
     @Test fun totals() {
         val list = listOf(entry(1, "2026-12-01T10:00:00", Kind.Expense, 1000), entry(2, "2026-12-02T10:00:00", Kind.Refund, 300),
             entry(3, "2026-12-03T10:00:00", Kind.Income, 5000), entry(4, "2026-12-04T10:00:00", Kind.Transfer, 9999))
