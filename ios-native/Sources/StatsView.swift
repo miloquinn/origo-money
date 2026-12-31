@@ -41,12 +41,8 @@ struct StatsView: View {
         .background(Color.page)
         .refreshable { await store.refresh() }
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 4) {
-                Picker("周期", selection: Binding { period.span } set: { period.span = $0 }) { ForEach(Span.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented)
-                StatsStepper(period: $period)
-            }
-            .padding(.horizontal, 20).padding(.top, 4).frame(maxWidth: 1080).frame(maxWidth: .infinity).background(Color.page)
+            StatsStepper(period: $period)
+                .padding(.horizontal, 20).padding(.top, 4).frame(maxWidth: 1080).frame(maxWidth: .infinity).background(Color.page)
         }
         // 跳转由整页控制，当期最后一笔被删掉时详情不会跟着图表一起消失。
         .navigationDestination(item: $pick) { StatsDetail(period: period, income: income, pick: $0) }
@@ -54,6 +50,17 @@ struct StatsView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("收支", selection: $income) { Text("支出").tag(false); Text("收入").tag(true) }.pickerStyle(.segmented).frame(width: 156)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Picker("周期", selection: Binding { period.span } set: { period.span = $0 }) { ForEach(Span.allCases, id: \.self) { Text("按\($0.rawValue)").tag($0) } }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(period.span.rawValue)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Color.quiet)
+                    }.foregroundStyle(Color.ink)
+                }
+                .accessibilityLabel("按\(period.span.rawValue)查看，更换")
             }
         }
         .sensoryFeedback(.selection, trigger: period)
