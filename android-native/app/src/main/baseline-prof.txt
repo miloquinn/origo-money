@@ -1,0 +1,5 @@
+# 启动时会用到的代码，安装后由系统提前编译。Compose 等依赖自带各自的规则。
+HSPLxin/origo/money/**->**(**)**
+Lxin/origo/money/**;
+HSPLui/feice/mochi/**->**(**)**
+Lui/feice/mochi/**;

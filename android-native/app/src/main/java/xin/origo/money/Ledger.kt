@@ -105,6 +105,12 @@ object Day {
     }
 }
 
+/** 同步时间只在当天省略日期，隔天打开才不会误会是刚刚。 */
+internal fun syncedLabel(at: String, today: String = Day.today): String {
+    val clock = at.drop(11).take(5)
+    return if (at.take(10) == today || at.length < 16) clock else "${at.substring(5, 7).toInt()}月${at.substring(8, 10).toInt()}日 $clock"
+}
+
 class Summary(entries: Iterable<Entry>) {
     var expense = 0L; private set
     var income = 0L; private set

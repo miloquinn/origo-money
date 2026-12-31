@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -142,8 +143,15 @@ class RootActivity : ComponentActivity() {
 
 @Composable
 private fun App(model: MoneyModel) {
+    // 告诉系统什么时候真正能用了，系统据此计时并优化下次启动。
+    ReportDrawnWhen { model.phase != Phase.Boot }
     when (val phase = model.phase) {
-        Phase.Boot -> Box(Modifier.fillMaxSize(), Alignment.Center) { MochiProgressRing(null) }
+        Phase.Boot -> {
+            // 本机有账本时一眨眼就好，不闪一下转圈。
+            var slow by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { delay(350); slow = true }
+            Box(Modifier.fillMaxSize(), Alignment.Center) { if (slow) MochiProgressRing(null) }
+        }
         is Phase.Failed -> Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.Center) { Empty("账本没有打开", phase.message) {
             ActionText({ model.logout() }) { Text("退出登录") }
             PrimaryButton("重试") { model.boot() }

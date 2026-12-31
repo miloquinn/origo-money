@@ -10,7 +10,7 @@ android {
         applicationId = "xin.origo.money"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
+        versionCode = 35
         versionName = "1.11.0"
         buildConfigField("String", "API", "\"https://money.origo.xin/api\"")
     }

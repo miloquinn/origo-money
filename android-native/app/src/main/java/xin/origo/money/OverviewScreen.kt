@@ -166,9 +166,9 @@ private fun MonthOverview(model: MoneyModel, padding: PaddingValues, openYear: (
                     ReceivableStrip(model)
                     MochiSurface(Modifier.fillMaxWidth(), shape = CardShape, color = c.surfaceContainerLow, contentColor = c.onSurface) {
                         Column {
-                            YearCard(model, openYear)
+                            InsightEntrance(model, openInsight)
                             MochiHorizontalDivider(Modifier.padding(start = 16.dp), color = c.outlineVariant)
-                            EntranceRow("统计", "趋势与结构", onClick = openInsight)
+                            YearCard(model, openYear)
                         }
                     }
                 }
@@ -447,16 +447,22 @@ fun Hero(list: List<Entry>, title: String, note: String) {
 /** 标题就是当前年份的年份菜单，从近到远排列。 */
 @Composable
 internal fun YearMenu(title: String, year: Int, first: Int, last: Int, style: TextStyle, modifier: Modifier = Modifier, choose: (Int) -> Unit) {
+    val years = remember(first, last) { (last downTo first).toList() }
+    PillMenu(title, "$title，选择年份", remember(years) { years.map { "${it}年" } }, years.indexOf(year), style, modifier.semantics { heading() }, 180.dp) { choose(years[it]) }
+}
+
+/** 胶囊按钮，点开是锚在旁边的单选菜单。 */
+@Composable
+internal fun PillMenu(title: String, label: String, options: List<String>, selected: Int, style: TextStyle, modifier: Modifier = Modifier, width: Dp = 132.dp, choose: (Int) -> Unit) {
     val c = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
-    val years = remember(first, last) { (last downTo first).toList() }
-    val items = remember(years) { years.map { MochiItem("${it}年") }.toImmutableList() }
-    MochiDropdown(open, { open = it }, items, { choose(years[it]) },
-        modifier.semantics(mergeDescendants = true) { contentDescription = "$title，选择年份"; heading() },
-        selectedIndex = years.indexOf(year),
+    val items = remember(options) { options.map { MochiItem(it) }.toImmutableList() }
+    MochiDropdown(open, { open = it }, items, choose,
+        modifier.semantics(mergeDescendants = true) { contentDescription = label },
+        selectedIndex = selected,
         colors = MochiDropdownDefaults.dropdownColors(buttonColor = c.surfaceContainerHighest, buttonContentColor = c.onSurface, panelColor = c.surfaceContainerLow, panelContentColor = c.onSurface,
             selectedColor = c.primaryContainer, selectedContentColor = c.onPrimaryContainer),
-        menuWidth = 180.dp, buttonPadding = PaddingValues(start = 16.dp, end = 10.dp)) {
+        menuWidth = width, buttonPadding = PaddingValues(start = 16.dp, end = 10.dp)) {
         MochiText(title, color = c.onSurface, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, minFontScale = .6f)
         Icon(Icons.Down, null, Modifier.padding(start = 2.dp).size(18.dp), tint = c.onSurfaceVariant)
     }

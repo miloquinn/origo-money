@@ -17,6 +17,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -74,6 +75,8 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     private fun tokenStore(root:String)=TokenStore(app,if(root==standard)"session" else "session_"+android.util.Base64.encodeToString(root.toByteArray(),android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE))
     internal val installs = InstallIds(app)
     private var tokens = tokenStore(serverAddress)
+    private val cache = LedgerCache(app)
+    private var cacheJob: Job? = null
     var api=Api(tokens,serverAddress+"/api",installs.of(serverAddress)); private set
     val official get()=serverAddress==standard
     /** 仅调试版可由启动参数打开，仍只连本地模拟服务。 */
@@ -105,6 +108,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     var icons by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var picker by mutableStateOf<BookPicker?>(null); private set
     var syncedAt by mutableStateOf(""); private set
+    private var syncedOn = ""
     var syncing by mutableStateOf(false); private set
     var stale by mutableStateOf<String?>(null); private set
     var month by mutableStateOf(Day.thisMonth)
@@ -182,18 +186,43 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         phase = Phase.Boot
         val ticket = session
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { tokens.read() } == null) { AutoBookkeeping.markSessionPresent(false); phase = Phase.Login(if (pendingScreenshot != null) "请登录后重新分享截图" else null); pendingScreenshot = null; return@launch }
+            val token = withContext(Dispatchers.IO) { tokens.read() ?: run { cache.clear(); null } }
+            if (ticket != session) return@launch
+            if (token == null) { AutoBookkeeping.markSessionPresent(false); phase = Phase.Login(if (pendingScreenshot != null) "请登录后重新分享截图" else null); pendingScreenshot = null; return@launch }
             AutoBookkeeping.markSessionPresent(true)
+            val saved = withContext(Dispatchers.IO) { cache.read(serverAddress, token) }
+            if (ticket != session) return@launch
+            if (saved != null) {
+                // 先显示上次的内容，联网核对放到后台。登录失效时照常清空并回到登录页。
+                user = saved.user; icons = saved.icons; acceptBooks(saved.books)
+                accept(saved.entries, saved.syncedAt)
+                launch { refresh() }
+            }
+            val before = user
             try {
                 val found = api.session()
                 if (ticket != session) return@launch
-                user = found
+                // 等待期间改过资料就以改后的为准。
+                if (user == before) user = found
                 AISettingsStore.recordActiveAccount(app, serverAddress, found.id, official && found.origo)
             } catch (e: ApiError) {
-                if (ticket == session) fail(e)
+                // 已有内容时，连不上的提示由流水刷新给出，这里只处理登录失效。
+                if (ticket == session) if (saved != null) expired(e) else fail(e)
                 return@launch
             }
-            refresh()
+            if (saved == null) refresh() else keep()
+        }
+    }
+    /** 把刚同步到的个人账本加密存到本机。连续几次更新合成一次写入。 */
+    private fun keep() {
+        cacheJob?.cancel()
+        val ticket = session; val store = tokens; val server = serverAddress
+        cacheJob = viewModelScope.launch {
+            delay(600)
+            val owner = user ?: return@launch
+            if (ticket != session || phase != Phase.Ready || book.id != Book.Personal.id || stale != null || syncedAt.isEmpty()) return@launch
+            val snapshot = LedgerSnapshot(owner, books, icons, entries, syncedOn)
+            withContext(Dispatchers.IO) { store.read()?.let { cache.write(server, it, snapshot, store::read) } }
         }
     }
     fun chooseAppearance(value: Int) { appearance = value; prefs.edit().putInt("appearance", value).apply() }
@@ -210,7 +239,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
                 // 首次进入稍等真实账本名，避免先闪出默认名。读不到也不拦着看流水。
                 if (phase != Phase.Ready) withTimeoutOrNull(3000) { names.join() }
                 if (mine != generation) return@async newest?.await() ?: false
-                syncing = false; accept(list); true
+                syncing = false; accept(list); keep(); true
             } catch (e: ApiError) {
                 if (mine != generation) return@async newest?.await() ?: false
                 syncing = false; fail(e); false
@@ -241,11 +270,13 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         if (phase == Phase.Ready && SystemClock.elapsedRealtime() - lastTry > 3000) viewModelScope.launch { refresh() }
     }
 
-    private fun accept(list: List<Entry>) {
+    /** [at] 是内容的同步时间，本机存的那份沿用当时的。 */
+    private fun accept(list: List<Entry>, at: String = Day.text(Day.now())) {
         val current = Day.thisMonth
         if (month == seenMonth) month = current
         seenMonth = current
-        syncedAt = Day.text(Day.now()).drop(11).take(5)
+        syncedOn = at
+        syncedAt = syncedLabel(at)
         stale = null
         entries = list
         if (phase != Phase.Ready) {
@@ -293,10 +324,12 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         session++; generation++; accountJob++; booksJob++; iconsJob++; icons = emptyMap()
         newest = null; syncing = false
         book = Book.Personal; books = listOf(Book.Personal); picker = null
+        // 顺序不能换：先清凭证，还在写的那份会因此作废，再删文件。
         tokens.write(null)
+        cacheJob?.cancel(); cache.clear()
         user = null; account = null; accountError = null; revoking = false; naming = null; recoveryCode = null
         entrance = AccountForm(AccountTask.Login); origoEntrance = OrigoForm(); form = null
-        editor = null; entries = emptyList(); stale = null; syncedAt = ""; filter = Filter(); toast = null
+        editor = null; entries = emptyList(); stale = null; syncedAt = ""; syncedOn = ""; filter = Filter(); toast = null
         page = Page.Overview; month = Day.thisMonth; seenMonth = month
         pendingBill = null
         pendingScreenshot = null
@@ -466,7 +499,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         val mine = ++namesJob; val since = booksJob; val ticket = session
         return viewModelScope.launch {
             val list = try { api.books() } catch (e: ApiError) { return@launch }
-            if (ticket == session && mine == namesJob && since == booksJob) acceptBooks(list)
+            if (ticket == session && mine == namesJob && since == booksJob) { acceptBooks(list); keep() }
         }
     }
     /** 随流水静默刷新图标，失败时沿用已有的。 */
@@ -474,7 +507,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         val mine = ++iconsJob; val target = book.id
         viewModelScope.launch {
             val fresh = try { api.categories(target) } catch (e: ApiError) { return@launch }
-            if (mine == iconsJob && target == book.id) icons = fresh
+            if (mine == iconsJob && target == book.id) { icons = fresh; keep() }
         }
     }
     /** 新建分类或换图标，icon 为空表示取消自选。返回出错说明，成功为 null；会话已变时也返回 null。 */
@@ -484,7 +517,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         try {
             val fresh = api.saveCategory(target.id, name, icon)
             // 更早发出的读取结果作废。
-            if (ticket == session && target.id == book.id) { iconsJob++; icons = fresh }
+            if (ticket == session && target.id == book.id) { iconsJob++; icons = fresh; keep() }
             null
         } catch (e: ApiError) { if (ticket != session || expired(e)) null else e }
     }.await()

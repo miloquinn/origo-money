@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
+import kotlinx.coroutines.launch
 import kotlin.math.atan2
 import kotlin.math.hypot
 import ui.feice.mochi.basic.MochiHorizontalDivider
@@ -71,56 +73,88 @@ import ui.feice.mochi.basic.MochiStatRow
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.Text as MochiText
 
-/** 从总览打开的统计：每日趋势和收支结构，点图上的一天或一个分类看那几笔流水。 */
+private enum class View(val label: String) { Flow("收支"), Expense("支出"), Income("收入") }
+/** 图上点开的一段：某个分类、某家商户或某一天（某个月）。 */
+private data class Pick(val category: String? = null, val merchant: String? = null, val bar: String? = null)
+
+/** 从总览打开的收支分析。点图上的一天、一个分类或一家商户看那几笔流水。 */
 @Composable
 fun StatsScreen(model: MoneyModel, padding: PaddingValues, back: () -> Unit) {
     val today = LocalDate.parse(Day.today)
-    var income by rememberSaveable { mutableStateOf(false) }
+    var view by rememberSaveable { mutableStateOf(View.Flow) }
     var span by rememberSaveable { mutableStateOf(Span.Month) }
     var anchor by rememberSaveable { mutableStateOf(if (model.month == Day.thisMonth) Day.today else "${model.month}-01") }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var merchant by rememberSaveable { mutableStateOf<String?>(null) }
     var bar by rememberSaveable { mutableStateOf<String?>(null) }
+    var side by rememberSaveable { mutableStateOf(false) }
     val period = Period(span, LocalDate.parse(anchor))
-    val stats = remember(model.entries, period, income, today) { Stats(model.entries, period, income, today) }
-    val detail = category != null || bar != null
-    BackHandler(detail && model.page == Page.Overview && model.editor == null) { category = null; bar = null }
+    val expense = remember(model.entries, period, today) { Stats(model.entries, period, false, today) }
+    val income = remember(model.entries, period, today) { Stats(model.entries, period, true, today) }
+    val detail = category != null || merchant != null || bar != null
+    fun close() { category = null; merchant = null; bar = null }
+    fun open(pick: Pick, fromIncome: Boolean) { side = fromIncome; category = pick.category; merchant = pick.merchant; bar = pick.bar }
+    BackHandler(detail && model.page == Page.Overview && model.editor == null) { close() }
     val holder = rememberSaveableStateHolder()
-    holder.SaveableStateProvider(if (detail) "$category|$bar" else "charts") {
-        if (detail) StatsDetail(model, padding, stats, category, bar) { category = null; bar = null }
-        else Charts(model, padding, stats, today, back, { income = it }, { span = it }, { anchor = "$it" }, { category = it }, { bar = it })
+    holder.SaveableStateProvider(if (detail) "$side|$category|$merchant|$bar" else "charts") {
+        if (detail) StatsDetail(model, padding, if (side) income else expense, Pick(category, merchant, bar)) { close() }
+        else Charts(model, padding, expense, income, view, today, back, { view = it }, { span = it }, { anchor = "$it" }, ::open)
     }
 }
 
 @Composable
-private fun Charts(model: MoneyModel, padding: PaddingValues, stats: Stats, today: LocalDate, back: () -> Unit, setIncome: (Boolean) -> Unit, setSpan: (Span) -> Unit,
-                   setAnchor: (LocalDate) -> Unit, openCategory: (String) -> Unit, openBar: (String) -> Unit) {
-    val period = stats.period
+private fun Charts(model: MoneyModel, padding: PaddingValues, expense: Stats, income: Stats, view: View, today: LocalDate, back: () -> Unit, setView: (View) -> Unit, setSpan: (Span) -> Unit,
+                   setAnchor: (LocalDate) -> Unit, open: (Pick, Boolean) -> Unit) {
+    val period = expense.period
     val scroll = rememberScrollState()
+    // 换一页从头看，返回时仍停在原处。
+    val scope = rememberCoroutineScope()
+    val switch = { next: View -> if (next != view) { scope.launch { scroll.scrollTo(0) }; setView(next) } }
     MonthViewport(model, { scroll.value }, {
-        Box(Modifier.widthIn(max = 1080.dp).fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp)) {
-            ActionIcon(back, Modifier.align(Alignment.CenterStart)) { Icon(Icons.Left, "返回总览", Modifier.size(20.dp)) }
-            Segments(listOf("支出", "收入"), if (stats.income) 1 else 0, Modifier.align(Alignment.Center).padding(horizontal = 52.dp).widthIn(min = 168.dp)) { setIncome(it == 1) }
+        Row(Modifier.widthIn(max = 1080.dp).fillMaxWidth().heightIn(min = 52.dp).padding(start = 6.dp, end = 20.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            ActionIcon(back) { Icon(Icons.Left, "返回总览", Modifier.size(20.dp)) }
+            Box(Modifier.weight(1f), Alignment.Center) { Segments(View.entries.map { it.label }, view.ordinal, Modifier.widthIn(max = 320.dp).fillMaxWidth()) { switch(View.entries[it]) } }
+            PillMenu(period.span.label, "按${period.span.label}查看，更换", Span.entries.map { "按${it.label}" }, period.span.ordinal, MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp)) { setSpan(Span.entries[it]) }
         }
-        Column(Modifier.widthIn(max = 1080.dp).padding(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Segments(Span.entries.map { it.label }, period.span.ordinal) { setSpan(Span.entries[it]) }
-            Stepper(model, period, today, setAnchor)
-        }
+        Box(Modifier.widthIn(max = 1080.dp).padding(horizontal = 20.dp)) { Stepper(model, period, today, setAnchor) }
     }) { inset ->
         BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
             val wide = maxWidth >= 720.dp
             Column(Modifier.widthIn(max = 1080.dp).fillMaxSize().verticalScroll(scroll).padding(top = inset + 4.dp).padding(horizontal = 20.dp).padding(padding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 model.stale?.let { Notice(it, action = "重试") { model.manualRefresh() } }
-                AmountCard(if (stats.income) "收入" else "净支出", stats.sum, stats.comparison ?: "共 ${stats.list.size} 笔")
-                if (stats.list.isEmpty()) {
-                    Empty(if (stats.income) "这段时间没有收入" else "这段时间没有支出", "可以换一段时间查看。") {}
-                    return@Column
+                when (view) {
+                    View.Flow -> {
+                        val flow = remember(expense, income) { Flow(income, expense) }
+                        BalanceCard(flow)
+                        if (flow.total == 0L) { Empty("这段时间没有收支", "可以换一段时间查看。") {}; return@Column }
+                        Halves(wide, { FlowPanel(flow) { name, fromIncome -> open(Pick(category = name), fromIncome) } },
+                            if (expense.changes.isEmpty()) null else ({ Changes(expense) { open(Pick(category = it), false) } }))
+                    }
+                    View.Expense -> {
+                        AmountCard("净支出", expense.sum, expense.comparison ?: "共 ${expense.list.size} 笔")
+                        if (expense.list.isEmpty()) { Empty("这段时间没有支出", "可以换一段时间查看。") {}; return@Column }
+                        Halves(wide, { if (period.span == Span.Month) DayCalendar(expense, today) { open(Pick(bar = it), false) } else Trend(expense) { open(Pick(bar = it), false) } },
+                            { Structure(expense) { open(Pick(category = it), false) } })
+                        Payees(expense, "花在哪些商家") { open(Pick(merchant = it), false) }
+                        Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) { Largest(model, expense.list); Breakdown(expense.all) }
+                    }
+                    View.Income -> {
+                        AmountCard("收入", income.sum, income.comparison ?: "共 ${income.list.size} 笔")
+                        val months = remember(model.entries, period) { model.entries.recentMonths(minOf("${period.end}", maxOf("$today", "${period.start}")).take(7)) }
+                        if (income.list.isEmpty()) Empty("这段时间没有收入", "可以换一段时间查看。") {}
+                        else Composition(income) { open(Pick(category = it), true) }
+                        Halves(wide, { SixMonths(months) }, if (income.list.isEmpty()) null else ({ Payees(income, "收入来自哪里") { open(Pick(merchant = it), true) } }))
+                    }
                 }
-                if (wide) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Box(Modifier.weight(1f)) { Trend(stats, openBar) }; Box(Modifier.weight(1f)) { Structure(stats, openCategory) } }
-                else { Trend(stats, openBar); Structure(stats, openCategory) }
-                if (!stats.income) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) { Largest(model, stats.list); Breakdown(stats.all) }
             }
         }
     }
+}
+
+@Composable
+private fun Halves(wide: Boolean, first: @Composable () -> Unit, second: (@Composable () -> Unit)?) {
+    if (wide && second != null) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Box(Modifier.weight(1f)) { first() }; Box(Modifier.weight(1f)) { second() } }
+    else { first(); second?.invoke() }
 }
 
 /** 前后翻一期，点标题直接选月份或年份。 */
@@ -238,17 +272,18 @@ private fun Donut(slices: List<Slice>, colors: List<Color>, focus: Int?, stats: 
 
 /** 图上某一天、某个月或某个分类的流水。 */
 @Composable
-private fun StatsDetail(model: MoneyModel, padding: PaddingValues, stats: Stats, category: String?, bar: String?, back: () -> Unit) {
+private fun StatsDetail(model: MoneyModel, padding: PaddingValues, stats: Stats, pick: Pick, back: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    val rows = remember(stats, category, bar) { stats.list.filter { (category == null || it.fields.category == category) && (bar == null || it.fields.time.startsWith(bar)) }.newestFirst() }
+    val (category, merchant, bar) = pick
+    val rows = remember(stats, pick) { stats.list.filter { (category == null || it.fields.category == category) && (merchant == null || it.fields.merchant == merchant) && (bar == null || it.fields.time.startsWith(bar)) }.newestFirst() }
     val sum = remember(rows) { Summary(rows).let { if (stats.income) it.income else it.net } }
-    val title = category ?: stats.bars.firstOrNull { it.key == bar }?.name.orEmpty()
-    val subtitle = listOfNotNull(if (category != null) stats.period.title(LocalDate.parse(Day.today)) else null, "${rows.size} 笔").joinToString(" · ")
+    val title = category ?: merchant ?: stats.bars.firstOrNull { it.key == bar }?.name.orEmpty()
+    val subtitle = listOfNotNull(if (bar == null) stats.period.title(LocalDate.parse(Day.today)) else null, "${rows.size} 笔").joinToString(" · ")
     val listState = rememberLazyListState()
     FloatingBarViewport(
         offset = { if (listState.firstVisibleItemIndex > 0) Int.MAX_VALUE else listState.firstVisibleItemScrollOffset },
         header = {
-            SubPageBar(title, back, Modifier.widthIn(max = 720.dp), backLabel = "返回统计", subtitle = subtitle) {
+            SubPageBar(title, back, Modifier.widthIn(max = 720.dp), backLabel = "返回收支分析", subtitle = subtitle) {
                 Text(Money.full(sum), Modifier.padding(end = 4.dp), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = Tabular), fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }

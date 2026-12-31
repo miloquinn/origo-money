@@ -86,17 +86,81 @@ class Stats(entries: List<Entry>, val period: Period, val income: Boolean, today
         top.associateWith { kept[it] ?: free.next() }
     }
 
-    /** 进行中的一期只和上一期同样进度比。上一期没有流水，或去年不是从年初记起时不比。 */
-    val comparison: String? = run {
-        val last = period.shift(-1, today); val current = today in period
-        val until = if (current) minOf(last.end, today.minus(1, period.span.unit)) else last.end
-        val base = entries.filter { last.covers(it) && it.fields.day <= "$until" }
-        if (base.isEmpty() || period.span == Span.Year && entries.minOf { it.fields.month } > "${last.start}".take(7)) return@run null
-        val now = if (current) value(list.filter { it.fields.day <= "$today" }) else sum
-        val diff = now - value(base)
-        val label = when (period.span) { Span.Week -> if (current) "上周同期" else "前一周"; Span.Month -> if (current) "上月同期" else "上月"; Span.Year -> if (current) "去年同期" else "上一年" }
-        if (diff == 0L) "与${label}持平" else "比$label${if (diff > 0) "多" else "少"} ${Money.full(abs(diff))}"
+    private val current = today in period
+    private val previous = period.shift(-1, today)
+    /** 进行中的一期只和上一期同样进度比。上一期没有流水，或去年不是从年初记起时为空，不比。 */
+    private val base: List<Entry>? = run {
+        val until = if (current) minOf(previous.end, today.minus(1, period.span.unit)) else previous.end
+        val found = entries.filter { previous.covers(it) && it.fields.day <= "$until" }
+        if (found.isEmpty() || period.span == Span.Year && entries.minOf { it.fields.month } > "${previous.start}".take(7)) null else found.filter { it.fields.kind in kinds }
+    }
+    private val sofar = if (current) list.filter { it.fields.day <= "$today" } else list
+    val versus = when (period.span) { Span.Week -> if (current) "上周同期" else "前一周"; Span.Month -> if (current) "上月同期" else "上月"; Span.Year -> if (current) "去年同期" else "上一年" }
+    val comparison: String? = base?.let {
+        val diff = value(sofar) - value(it)
+        if (diff == 0L) "与${versus}持平" else "比$versus${if (diff > 0) "多" else "少"} ${Money.full(abs(diff))}"
+    }
+
+    /** 各分类与上一期相差多少，变化大的在前。 */
+    val changes: List<Change> = base?.let { old ->
+        val now = sofar.groupBy { it.fields.category }; val then = old.groupBy { it.fields.category }
+        (now.keys + then.keys).map { Change(it, value(now[it].orEmpty()) - value(then[it].orEmpty()), now[it].orEmpty().size - then[it].orEmpty().size) }
+            .filter { it.cents != 0L }.sortedWith(compareByDescending<Change> { abs(it.cents) }.thenBy { it.name })
+    }.orEmpty()
+
+    /** 按商家或来源合计，金额大的在前。全是退款的不列。 */
+    val merchants: List<Payee> = list.groupBy { it.fields.merchant }.map { (name, rows) ->
+        Payee(name, value(rows), rows.size, rows.groupingBy { it.fields.category }.eachCount().maxBy { it.value }.key)
+    }.filter { it.cents > 0 }.sortedWith(compareByDescending<Payee> { it.cents }.thenBy { it.name })
+
+    /** 到今天为止没有计入本页流水的天数。 */
+    val idle: Int = if (period.span == Span.Year) 0 else {
+        val used = list.map { it.fields.day }.toSet()
+        bars.count { it.key <= "$today" && it.key !in used }
     }
 
     companion object { const val COLORS = 5 }
+}
+
+class Change(val name: String, val cents: Long, val count: Int)
+class Payee(val name: String, val cents: Long, val count: Int, val category: String)
+
+/** 流向图的一段。color 是配色序号，[Flow.SAVED] 等负数有固定颜色。 */
+class Stream(val name: String, val cents: Long, val color: Int)
+
+/**
+ * 一期的钱从哪来、流向哪。两边总额始终相等：收入多出来的是结余，花超的那部分记在来源一侧。
+ * 退款多于支出的分类算来源，销退多于收入的分类算去向。
+ */
+class Flow(val income: Stats, val expense: Stats) {
+    val balance = income.sum - expense.sum
+    /** 收入里留下的比例，没有收入或花超了时不给。 */
+    val saved: Int? = if (income.sum > 0 && balance >= 0) (balance * 100 / income.sum).toInt() else null
+    val sources = side(income, 3) + listOfNotNull(minus(expense, "多出的退款"), if (balance < 0) Stream("超出收入", -balance, OVER) else null)
+    val uses = listOfNotNull(if (balance > 0) Stream("结余", balance, SAVED) else null) + side(expense, 5) + listOfNotNull(minus(income, "多出的销退"))
+    val total = sources.sumOf { it.cents }
+
+    private fun side(stats: Stats, keep: Int): List<Stream> {
+        val all = stats.categories.filter { it.cents > 0 }
+        // 只剩一类时直接写它的名字，不必归成其余。
+        val top = if (all.size <= keep + 1 && all.size <= Stats.COLORS) all else all.take(keep.coerceAtMost(Stats.COLORS))
+        val rest = all.drop(top.size).sumOf { it.cents }
+        return top.map { Stream(it.name, it.cents, stats.colors[it.name] ?: REST) } + listOfNotNull(if (rest > 0) Stream(if (stats.income) "其余收入" else "其余支出", rest, REST) else null)
+    }
+    private fun minus(stats: Stats, name: String) = stats.categories.filter { it.cents < 0 }.sumOf { -it.cents }.takeIf { it > 0 }?.let { Stream(name, it, REST) }
+
+    companion object { const val REST = -1; const val SAVED = -2; const val OVER = -3 }
+}
+
+/** 截至某月的连续几个月，每月的收入和净支出。 */
+class MonthPair(val month: String, val income: Long, val net: Long)
+fun List<Entry>.recentMonths(last: String, count: Int = 6): List<MonthPair> {
+    val groups = groupBy { it.fields.month }
+    return List(count) { i -> Day.shift(last, (i - count + 1).toLong()).let { m -> Summary(groups[m].orEmpty()).let { MonthPair(m, it.income, it.net) } } }
+}
+
+/** 日历格子的深浅，按当月花钱各天的排位分四档，不让房租这类大额把其他日子都压成一个颜色。0 表示没花。 */
+fun heat(bars: List<Bar>): Map<String, Int> {
+    val used = bars.map { it.cents }.filter { it > 0 }.sorted()
+    return bars.associate { b -> b.key to if (b.cents <= 0) 0 else ((used.indexOfLast { it <= b.cents } + 1) * 4 + used.size - 1) / used.size }
 }
