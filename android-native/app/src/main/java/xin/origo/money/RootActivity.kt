@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
@@ -86,6 +87,11 @@ class RootActivity : ComponentActivity() {
         val transparent = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(transparent, transparent)
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        // 部分厂商默认把应用限在 90Hz。申请屏幕当前分辨率下的最高刷新率，用户在系统里选的上限仍然有效。
+        ContextCompat.getDisplayOrDefault(this).run {
+            val top = supportedModes.filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }.maxOfOrNull { it.refreshRate }
+            if (top != null) window.attributes = window.attributes.apply { preferredRefreshRate = top }
+        }
         if (BuildConfig.DEBUG) model.qaOrigo = intent.getBooleanExtra("qa_origo", false)
         if (savedInstanceState == null) { receive(intent); AppIcon.finish(this, model) }
         setContent {

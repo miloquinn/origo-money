@@ -54,3 +54,20 @@ struct CategoryGroup: Identifiable {
         all.first { $0.key == chosen } ?? all.first { $0.words.contains { name.contains($0) } }
     }
 }
+
+/// 选分类时的用途分组。
+struct CategorySection {
+    let title: String, groups: [String], words: [String]
+    static let all = [
+        CategorySection(title: "吃喝", groups: ["food", "snack"], words: []),
+        CategorySection(title: "出行", groups: ["transport", "charge", "travel"], words: []),
+        CategorySection(title: "生活", groups: ["home", "daily", "health", "beauty", "baby", "pet", "insurance", "repair"], words: ["通信", "缴费", "快递", "物流"]),
+        CategorySection(title: "购物娱乐", groups: ["shopping", "fun", "sport", "digital", "photo", "star"], words: []),
+        CategorySection(title: "人情其他", groups: ["gift", "refund", "transfer", "culture", "server", "income", "business", "heart", "other"], words: []),
+    ]
+    /// 先看分类名，换图标不会让分类换组。返回在 all 里的位置。
+    static func index(of name: String, chosen: String? = nil) -> Int {
+        if let group = CategoryGroup.of(name) ?? CategoryGroup.of("", chosen: chosen) { return all.firstIndex { $0.groups.contains(group.key) }! }
+        return all.firstIndex { $0.words.contains { name.contains($0) } } ?? all.count - 1
+    }
+}

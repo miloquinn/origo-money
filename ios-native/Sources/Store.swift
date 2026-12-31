@@ -719,31 +719,60 @@ final class EditorModel: Identifiable {
         return Fields(time: time, kind: receivable ? .transfer : kind, cents: Money.parse(amount) ?? 0, merchant: trim(merchant), category: trim(category), note: (receivable ? Fields.dueMark : "") + trim(note))
     }
 
-    /// 新建后还没记过账的分类，各类型里都能选到。
+    /// 流水没变就沿用上次的统计。同一份数组比较只看地址，不逐条核对。
+    @ObservationIgnored private var counted: (entries: [Entry], use: CategoryUse)?
+    private var use: CategoryUse {
+        let now = store.entries
+        let use = counted.flatMap { $0.entries == now ? $0.use : nil } ?? CategoryUse(now)
+        counted = (now, use)
+        return use
+    }
+    /// 自己新建、还没记过账的分类，各类型里都能选到。
     var unusedCategories: [String] {
-        let used = Set(store.entries.map(\.category))
-        return store.icons.keys.filter { !used.contains($0) }.sorted()
+        let total = use.total
+        let presets = Set(Kind.allCases.flatMap { self.presets($0) })
+        return store.icons.keys.filter { total[$0] == nil && !presets.contains($0) }.sorted()
     }
     func saveCategory(_ name: String, icon: String) async throws { try await store.saveCategory(name, icon: icon, in: book) }
     func notify(_ text: String) { store.toast = text }
+    private var choices: [String] {
+        let known = known(kind)
+        return known + unusedCategories.filter { !known.contains($0) }
+    }
     /// 可选分类：常用的在前，正在用的一定列出。
     var categories: [String] {
-        let known = known(kind), all = known + unusedCategories.filter { !known.contains($0) }, current = trim(category)
+        let all = choices, current = trim(category)
         return current.isEmpty || all.contains(current) ? all : all + [current]
     }
-    /// 编辑页上直接点选的常用分类，正在用的一定在内。
-    var quickCategories: [String] {
-        let top = Array(categories.prefix(9)), current = trim(category)
-        return current.isEmpty || top.contains(current) ? top : top.dropLast(top.count == 9 ? 1 : 0) + [current]
+    /// 编辑页上直接点选的常用分类。只看使用次数，选了别的也不换位置。
+    var quickCategories: [String] { Array(choices.prefix(4)) }
+    /// 这本账的全部分类和笔数，不分类型。能删除的排在最前。
+    var allCategories: [(name: String, count: Int)] {
+        let total = use.total
+        var seen = Set<String>()
+        let names = (Kind.allCases.flatMap { use.ranked[$0] ?? [] } + kinds.flatMap { presets($0) } + unusedCategories).filter { !trim($0).isEmpty && seen.insert($0).inserted }
+        let first = Set(unusedCategories)
+        let rows = names.enumerated().map { (order: $0.offset, name: $0.element, weight: first.contains($0.element) ? .max : total[$0.element] ?? 0) }
+        // 笔数相同时保持原来的先后。
+        return rows.sorted { $0.weight != $1.weight ? $0.weight > $1.weight : $0.order < $1.order }.map { (name: $0.name, count: total[$0.name] ?? 0) }
     }
     private func known(_ kind: Kind) -> [String] {
-        let counts = Dictionary(grouping: store.entries.filter { $0.kind == kind }, by: \.category).mapValues(\.count)
-        let used = counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
-        let presets = book.id == 0 ? kind.presets : kind == .income ? ["主营业务收入","其他收入"] : kind == .expense ? ["服务器与算力","管理费用","财务费用"] : kind.presets
-        return used + presets.filter { !used.contains($0) }
+        let used = use.ranked[kind] ?? []
+        return used + presets(kind).filter { !used.contains($0) }
+    }
+    /// 这本账能选的类型。
+    var kinds: [Kind] { Kind.allCases.filter { book.id != 0 || $0 != .salesReturn } }
+    private func presets(_ kind: Kind) -> [String] {
+        book.id == 0 ? kind.presets : kind == .income ? ["主营业务收入","其他收入"] : kind == .expense ? ["服务器与算力","管理费用","财务费用"] : kind.presets
     }
     /// 换类型时被清掉的分类，换回来就还原。
     @ObservationIgnored private var replaced: [Kind: String] = [:]
+    /// 分类删除后，这笔和换类型时记下的都不再用它。
+    func forget(_ name: String) {
+        func same(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) == name }
+        if same(category) { category = "" }
+        replaced = replaced.filter { !same($0.value) }
+    }
     /// 换类型。原分类不属于新类型就清空，再按商家带出或由用户重选。
     func change(to next: Kind) {
         guard next != kind else { return }

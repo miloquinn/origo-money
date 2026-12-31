@@ -49,6 +49,15 @@ GROUPS = [
     ("star", "收藏", "ochre", "star", "M12 3.75l2.55 5.2 5.7.8-4.15 4 1 5.7L12 16.75l-5.1 2.7 1-5.7-4.15-4 5.7-.8Z"),
     ("other", "其他 其它", "plain", "square.grid.2x2", "M5 5h5v5H5ZM14 5h5v5h-5ZM5 14h5v5H5ZM14 14h5v5h-5Z"),
 ]
+# 选分类时的用途分组：标题，图标组，补充关键词。先看分类名，再看自选图标，再看补充词，都没中归最后一组。
+SECTIONS = [
+    ("eat", "吃喝", "food snack", ""),
+    ("move", "出行", "transport charge travel", ""),
+    ("life", "生活", "home daily health beauty baby pet insurance repair", "通信 缴费 快递 物流"),
+    ("play", "购物娱乐", "shopping fun sport digital photo star", ""),
+    ("rest", "人情其他", "gift refund transfer culture server income business heart other", ""),
+]
+assert sorted(k for s in SECTIONS for k in s[2].split()) == sorted(g[0] for g in GROUPS), "每个图标组要归入且只归入一个用途"
 NOTE = "由 design/categories.py 生成，不要手改。"
 
 
@@ -59,6 +68,10 @@ def kotlin():
     groups = "\n".join(
         f'    {k.capitalize()}(listOf({", ".join(json.dumps(w, ensure_ascii=False) for w in words.split())}), CategoryTone.{t.capitalize()}, "{path}"),'
         for k, words, t, _, path in GROUPS
+    )
+    sections = "\n".join(
+        f'    {k.capitalize()}("{title}", listOf({", ".join("CategoryGroup." + g.capitalize() for g in keys.split())}), listOf({", ".join(json.dumps(w, ensure_ascii=False) for w in words.split())})),'
+        for k, title, keys, words in SECTIONS
     )
     return f"""package xin.origo.money
 
@@ -76,6 +89,19 @@ enum class CategoryGroup(val words: List<String>, val tone: CategoryTone, val pa
         fun of(name: String, chosen: String? = null) = entries.firstOrNull {{ it.key == chosen }} ?: entries.firstOrNull {{ group -> group.words.any {{ it in name }} }}
     }}
 }}
+
+/** 选分类时的用途分组。 */
+enum class CategorySection(val title: String, val groups: List<CategoryGroup>, val words: List<String>) {{
+{sections}
+    ;
+    companion object {{
+        /** 先看分类名，换图标不会让分类换组。 */
+        fun of(name: String, chosen: String? = null): CategorySection {{
+            val group = CategoryGroup.of(name) ?: CategoryGroup.of("", chosen)
+            return if (group != null) entries.first {{ group in it.groups }} else entries.firstOrNull {{ section -> section.words.any {{ it in name }} }} ?: Rest
+        }}
+    }}
+}}
 """
 
 
@@ -86,6 +112,10 @@ def swift():
     groups = "\n".join(
         f'        CategoryGroup(key: "{k}", words: [{", ".join(json.dumps(w, ensure_ascii=False) for w in words.split())}], tone: .{t}, symbol: "{s}"),'
         for k, words, t, s, _ in GROUPS
+    )
+    sections = "\n".join(
+        f'        CategorySection(title: "{title}", groups: {json.dumps(keys.split())}, words: {json.dumps(words.split(), ensure_ascii=False)}),'
+        for _, title, keys, words in SECTIONS
     )
     return f"""import SwiftUI
 
@@ -108,6 +138,19 @@ struct CategoryGroup: Identifiable {{
     /// 自选的图标优先，没有或认不出时按分类名匹配。
     static func of(_ name: String, chosen: String? = nil) -> CategoryGroup? {{
         all.first {{ $0.key == chosen }} ?? all.first {{ $0.words.contains {{ name.contains($0) }} }}
+    }}
+}}
+
+/// 选分类时的用途分组。
+struct CategorySection {{
+    let title: String, groups: [String], words: [String]
+    static let all = [
+{sections}
+    ]
+    /// 先看分类名，换图标不会让分类换组。返回在 all 里的位置。
+    static func index(of name: String, chosen: String? = nil) -> Int {{
+        if let group = CategoryGroup.of(name) ?? CategoryGroup.of("", chosen: chosen) {{ return all.firstIndex {{ $0.groups.contains(group.key) }}! }}
+        return all.firstIndex {{ $0.words.contains {{ name.contains($0) }} }} ?? all.count - 1
     }}
 }}
 """

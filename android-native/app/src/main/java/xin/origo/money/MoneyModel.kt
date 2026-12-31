@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -820,6 +821,11 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
     var duplicate by mutableStateOf<DuplicateAsk?>(null); private set
     /** 换类型时被清掉的分类，换回来就还原。声明在 init 之前，fill 会用到。 */
     private val replaced = mutableMapOf<Kind, String>()
+    /** 分类删除后，这笔和换类型时记下的都不再用它。 */
+    fun forget(name: String) {
+        if (category.trim() == name) category = ""
+        replaced.values.removeAll { it.trim() == name }
+    }
     /** 本机在登录设备里的名称，还没读到时为空。 */
     val deviceName get() = model.account?.devices?.firstOrNull { it.current }?.name.orEmpty()
     var requestId = UUID.randomUUID().toString()
@@ -858,23 +864,24 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
         val full = base?.fields?.time?.takeIf { it.startsWith(minute) } ?: "$minute:00"
         return Fields(full, if(receivable)Kind.Transfer else kind, Money.parse(amount) ?: 0, merchant.trim(), category.trim(), (if(receivable)DUE_MARK else "")+note.trim())
     }
-    /** 新建后还没记过账的分类，各类型里都能选到。 */
-    val unused: List<String> get() { val used = model.entries.mapTo(HashSet()) { it.fields.category }; return model.icons.keys.filter { it !in used } }
+    /** 流水、图标或账本变了才重算，界面刷新时直接取用。 */
+    private val use by derivedStateOf { CategoryUse(model.entries) }
+    private val known by derivedStateOf { Kind.entries.associateWith { kind -> (use.ranked[kind].orEmpty() + presets(kind)).distinct() } }
+    /** 自己新建、还没记过账的分类，各类型里都能选到。 */
+    val unused: List<String> by derivedStateOf { val presets = Kind.entries.flatMap(::presets); model.icons.keys.filter { it !in use.total && it !in presets } }
     suspend fun saveCategory(name: String, icon: String) = model.saveCategory(book, name, icon)
     fun notify(text: String) { model.toast = text }
     /** 可选分类：常用的在前，正在用的一定列出。 */
-    val categories: List<String> get() = (known(kind) + unused + listOf(category.trim()).filter { it.isNotEmpty() }).distinct()
-    /** 编辑页上直接点选的常用分类，正在用的一定在内。 */
-    val quickCategories: List<String> get() {
-        val top = categories.take(9); val current = category.trim()
-        return if (current.isEmpty() || current in top) top else top.take(8) + current
+    val categories: List<String> by derivedStateOf { (known.getValue(kind) + unused + listOf(category.trim()).filter { it.isNotEmpty() }).distinct() }
+    /** 编辑页上直接点选的常用分类。只看使用次数，选了别的也不换位置。 */
+    val quickCategories: List<String> by derivedStateOf { (known.getValue(kind) + unused).distinct().take(4) }
+    /** 这本账的全部分类和笔数，不分类型。能删除的排在最前。 */
+    val allCategories: List<Pair<String, Int>> by derivedStateOf {
+        (Kind.entries.flatMap { use.ranked[it].orEmpty() } + kinds.flatMap(::presets) + unused).distinct().filter { it.isNotBlank() }.map { it to (use.total[it] ?: 0) }.sortedByDescending { if (it.first in unused) Int.MAX_VALUE else it.second }
     }
-    private fun known(kind: Kind): List<String> {
-        val used = model.entries.filter { it.fields.kind == kind }.groupingBy { it.fields.category }.eachCount().entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).map { it.key }
-        val presets = if (book.id == 0L) kind.presets else when (kind) { Kind.Income -> listOf("主营业务收入", "其他收入"); Kind.Expense -> listOf("服务器与算力", "管理费用", "财务费用"); else -> kind.presets }
-        return (used + presets).distinct()
-    }
+    /** 这本账能选的类型。 */
+    val kinds get() = Kind.entries.filter { book.id != 0L || it != Kind.SalesReturn }
+    private fun presets(kind: Kind) = if (book.id == 0L) kind.presets else when (kind) { Kind.Income -> listOf("主营业务收入", "其他收入"); Kind.Expense -> listOf("服务器与算力", "管理费用", "财务费用"); else -> kind.presets }
     /** 换类型。原分类不属于新类型就清空，再按商家带出或由用户重选。 */
     fun change(next: Kind) {
         if (next == kind) return
@@ -889,7 +896,7 @@ class Editor(private val model: MoneyModel, entry: Entry?) {
     }
     /** 新建后没用过的分类各类型都能用。 */
     private fun suits(name: String, kind: Kind) =
-        kind.sharing.any { name in known(it) } || name in unused
+        kind.sharing.any { name in known.getValue(it) } || name in unused
     /** 同一商家沿用最近一次的分类，已经填过就不动。 */
     fun suggestCategory() {
         if (category.isNotEmpty() || merchant.isBlank()) return

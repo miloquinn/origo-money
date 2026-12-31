@@ -7,9 +7,12 @@ struct EditorView: View {
     @State private var removing = false
     @State private var received = false
     @State private var picking = false
+    @State private var picked: String?
     @FocusState private var focus: Field?
     @Environment(Store.self) private var store
-    @ScaledMetric(relativeTo: .body) private var column = 56.0
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .body) private var column = 58.0
+    @ScaledMetric(relativeTo: .body) private var more = 52.0
     private enum Field { case amount, merchant, note }
     private var group: CategoryGroup? { CategoryGroup.of(model.category, chosen: store.icons[model.category]) }
     /// 金额卡片跟着分类走，还没选分类时跟着类型。
@@ -31,7 +34,8 @@ struct EditorView: View {
                 Section {
                     categories
                     hint(model.categoryError)
-                }.listRowBackground(Color.card).listRowSeparator(.hidden)
+                } header: { Text("常用").font(.footnote).foregroundStyle(Color.quiet) }
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
 
                 Section {
                     row("storefront", "商家或对象", .merchant) {
@@ -81,12 +85,12 @@ struct EditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { focus = nil; Task { await model.save() } } label: {
                         if model.busy { ProgressView() } else { Label("保存", systemImage: "checkmark") }
-                    }.buttonStyle(.glassProminent).disabled(model.busy || model.conflict != nil)
+                    }.buttonStyle(.glassProminent).disabled(model.busy || model.conflict != nil || picked != nil)
                 }
             }
         }
         .tint(.clay)
-        .sheet(isPresented: $picking) { CategoryPicker(model: model) }
+        .sheet(isPresented: $picking, onDismiss: { if let picked { withAnimation(.snappy) { model.category = picked } }; picked = nil }) { CategoryPicker(model: model, picked: $picked) }
         .sheet(isPresented: Binding(get: { model.duplicate != nil }, set: { if !$0 { model.cancelDuplicate() } })) { DuplicateView(model: model) }
         .interactiveDismissDisabled(model.dirty || model.busy)
         .onChange(of: focus) { old, _ in if old == .merchant { model.suggestCategory() } }
@@ -96,11 +100,7 @@ struct EditorView: View {
     private var amount: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Group {
-                    if let symbol = model.category.isEmpty ? model.kind.symbol : group?.symbol { Image(systemName: symbol) } else { Text(model.category.prefix(1)) }
-                }
-                .font(.system(size: 21, weight: .medium)).foregroundStyle(tone.ink)
-                .frame(width: 48, height: 48).background(Color.card, in: .circle).accessibilityHidden(true)
+                chip
                 Spacer()
                 if !model.receivable { kinds }
             }
@@ -117,10 +117,25 @@ struct EditorView: View {
         }.padding(.vertical, 6)
     }
 
+    /// 当前分类，点开可换。
+    private var chip: some View {
+        Button { focus = nil; picking = true } label: {
+            HStack(spacing: 9) {
+                if model.category.isEmpty {
+                    Image(systemName: model.kind.symbol).font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36).background(tone.soft, in: .circle)
+                } else { CategoryIcon(model.category, size: 36, selected: true) }
+                Text(model.category.isEmpty ? "选分类" : model.category).fontWeight(.semibold).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(tone.ink).padding(.leading, 5).padding(.trailing, 14).frame(minHeight: 46).background(Color.card, in: .capsule).contentShape(.capsule)
+        }
+        .buttonStyle(.plain).accessibilityLabel("分类").accessibilityValue(model.category.isEmpty ? "未选择" : model.category)
+    }
+
     /// 类型点开再选，误触不会直接改掉。
     private var kinds: some View {
         Menu {
-            ForEach(Kind.allCases.filter { model.book.id != 0 || $0 != .salesReturn }) { kind in
+            ForEach(model.kinds) { kind in
                 Toggle(isOn: Binding(get: { model.kind == kind }, set: { _ in focus = nil; withAnimation(.snappy) { model.change(to: kind) } })) {
                     Text(kind.name)
                     Text(kind.hint)
@@ -140,24 +155,25 @@ struct EditorView: View {
         .accessibilityLabel("类型").accessibilityValue(model.kind.name)
     }
 
-    /// 常用分类直接点，其余在“全部”里搜索或新建。
+    /// 最常用的四个直接点，其余进“更多”。选中别的分类时这里不换位置，结果看金额上方。
     private var categories: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: column), spacing: 4, alignment: .top)], spacing: 14) {
+        // 平时一行五格占满，字号放大后按宽度换行，图标不会重叠。
+        LazyVGrid(columns: textSize > .large ? [GridItem(.adaptive(minimum: column), spacing: 4, alignment: .top)] : Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top), count: 5), spacing: 14) {
             ForEach(model.quickCategories, id: \.self) { name in
                 let on = name == model.category
                 Button { focus = nil; withAnimation(.snappy) { model.category = name } } label: {
-                    CategoryCell(title: name, on: on) { CategoryIcon(name, size: 46, selected: on) }
+                    CategoryCell(title: name, on: on) { CategoryIcon(name, size: 52, selected: on) }
                 }.accessibilityAddTraits(on ? .isSelected : [])
             }
             Button { focus = nil; picking = true } label: {
-                CategoryCell(title: "全部") {
-                    Image(systemName: "square.grid.2x2").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.quiet)
-                        .frame(width: 46, height: 46).background(Color.track, in: .circle)
+                CategoryCell(title: "更多") {
+                    Image(systemName: "chevron.right").font(.system(size: 19, weight: .medium)).foregroundStyle(Color.quiet)
+                        .frame(width: more, height: more).background(Color.card, in: .circle).overlay { Circle().strokeBorder(Color.hairline) }
                 }
-            }.accessibilityLabel("全部分类")
+            }.accessibilityLabel("更多分类")
         }
-        .buttonStyle(.plain).padding(.vertical, 6).listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
-        .accessibilityElement(children: .contain).accessibilityLabel("分类")
+        .buttonStyle(.plain).listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+        .accessibilityElement(children: .contain).accessibilityLabel("常用分类")
     }
 
     private func mark(_ symbol: String) -> some View {

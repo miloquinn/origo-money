@@ -3,6 +3,8 @@ package xin.origo.money
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.selected
@@ -96,13 +99,14 @@ fun EditorScreen(model: MoneyModel, e: Editor) {
     var received by remember(e) { mutableStateOf(false) }
     var picking by remember(e) { mutableStateOf(false) }
 
-    EditSheet(if (e.receivable) "待收款" else if (e.base == null) "记一笔" else "编辑流水", "保存", e.busy, { leave() }, { e.save() }, enabled = e.conflict == null) {
+    // 选分类时，读屏不再读到后面的页面。
+    Box(if (picking) Modifier.clearAndSetSemantics {} else Modifier) { EditSheet(if (e.receivable) "待收款" else if (e.base == null) "记一笔" else "编辑流水", "保存", e.busy, { leave() }, { e.save() }, enabled = e.conflict == null) {
         // 个人账本是默认去处，只在别的账本里提醒。
         if (e.book.id != 0L) Text("所属账本：${model.book.name}", fontSize = 14.sp, color = c.onSurfaceVariant)
         e.conflict?.let { ConflictCard(model, e, it) }
         e.error?.let { Notice(it, error = true) }
         if (e.receivable) Awaiting(e) { focus.clearFocus(); e.receiveNow(); received = true }
-        AmountHero(e, received && e.kind == Kind.Income)
+        AmountHero(e, received && e.kind == Kind.Income) { focus.clearFocus(); picking = true }
         QuickCategories(e) { focus.clearFocus(); picking = true }
         Panel(padding = PaddingValues(0.dp)) {
             StackField(Icons.Shop, "商家或对象", e.merchant, { e.merchant = it }, e.merchantError.takeIf { e.tried }, !e.busy, "请填写", lines = 3, single = true) { e.suggestCategory() }
@@ -126,9 +130,9 @@ fun EditorScreen(model: MoneyModel, e: Editor) {
             SettingNote("来源：${base.sourceDetail}")
             if (e.conflict == null) ActionText({ focus.clearFocus(); ask = Ask.Delete }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !e.busy) { Text("删除这笔", color = c.error, fontWeight = FontWeight.SemiBold) }
         }
-    }
+    } }
 
-    if (picking) CategorySheet(e, { picking = false }) { e.category = it }
+    if (picking) CategorySheet(e) { picking = false }
 
     e.duplicate?.let { DuplicateDialog(e, it) }
 
@@ -242,15 +246,21 @@ private val Kind.hint get() = when (this) {
 
 /** 金额卡片跟着分类走，还没选分类时跟着类型。 */
 @Composable
-private fun AmountHero(e: Editor, received: Boolean) {
+private fun AmountHero(e: Editor, received: Boolean, pick: () -> Unit) {
     val c = MaterialTheme.colorScheme; val name = e.category.trim()
     val group = CategoryGroup.of(name, LocalCategoryIcons.current[name])
     val tone = if (name.isEmpty()) e.kind.tone else group?.tone ?: CategoryTone.Plain
     val ink = tone.inkColor(); val soft by animateColorAsState(tone.softColor(), label = "tone")
     Column(Modifier.fillMaxWidth().clip(CardShape).background(soft).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Mark(48.dp, c.surfaceContainerLow, ink, if (name.isEmpty()) e.kind.icon else shapes[group], name)
-            Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                Row(Modifier.clip(CircleShape).background(c.surfaceContainerLow).clickable(!e.busy, onClickLabel = "选分类", role = Role.Button) { pick() }
+                    .semantics(mergeDescendants = true) { contentDescription = "分类"; stateDescription = name.ifEmpty { "未选择" } }.heightIn(min = 48.dp).padding(start = 6.dp, end = 12.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                    if (name.isEmpty()) Mark(36.dp, soft, ink, e.kind.icon) else CategoryIcon(name, 36.dp, true)
+                    Text(name.ifEmpty { "选分类" }, Modifier.weight(1f, false), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Down, null, Modifier.size(18.dp), tint = ink)
+                }
+            }
             if (!e.receivable) KindMenu(e)
         }
         Amount(e, ink)
@@ -271,7 +281,7 @@ private fun KindMenu(e: Editor) {
             Icon(Icons.Down, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
         }
         DropdownMenu(open, { open = false }, shape = CardShape, containerColor = c.surfaceContainerLow, offset = DpOffset(0.dp, 6.dp)) {
-            for (kind in Kind.entries) if (e.book.id != 0L || kind != Kind.SalesReturn) DropdownMenuItem({
+            for (kind in e.kinds) DropdownMenuItem({
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text(kind.label, fontSize = 16.sp, color = c.onSurface)
                     Text(kind.hint, fontSize = 13.sp, color = c.onSurfaceVariant)
@@ -283,20 +293,22 @@ private fun KindMenu(e: Editor) {
     }
 }
 
-/** 常用分类直接点，其余在“全部”里搜索或新建。字号放大时减少列数。 */
+/** 最常用的四个直接点，其余进“更多”。选中别的分类时这里不换位置，结果看金额上方。字号放大时减少列数。 */
 @Composable
-private fun QuickCategories(e: Editor, all: () -> Unit) {
+private fun QuickCategories(e: Editor, more: () -> Unit) {
     val c = MaterialTheme.colorScheme; val focus = LocalFocusManager.current; val names = e.quickCategories
-    Panel(padding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = "分类" }) {
-            val columns = (maxWidth / (60.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f))).toInt().coerceIn(3, 10).let { if (it in 6..9) 5 else it }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("常用", Modifier.padding(start = 6.dp), fontSize = 13.sp, color = c.onSurfaceVariant)
+        BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = "常用分类" }) {
+            val columns = (maxWidth / (60.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f))).toInt().coerceIn(3, 5)
             Column {
                 (names + null).chunked(columns).forEach { line ->
                     Row(Modifier.fillMaxWidth()) {
                         line.forEach { name ->
                             Box(Modifier.weight(1f), Alignment.TopCenter) {
-                                if (name == null) CategoryCell("全部", false, { if (!e.busy) all() }) { Mark(44.dp, LocalTones.current.track, c.onSurfaceVariant, shapes[CategoryGroup.Other]) }
-                                else { val on = name == e.category.trim(); CategoryCell(name, on, { if (!e.busy) { focus.clearFocus(); e.category = name } }) { CategoryIcon(name, 44.dp, on) } }
+                                if (name == null) CategoryCell("更多", false, { if (!e.busy) more() }) {
+                                    Box(Modifier.size(52.dp).background(c.surfaceContainerLow, CircleShape).border(1.dp, c.outlineVariant, CircleShape), Alignment.Center) { Icon(Icons.Right, null, Modifier.size(22.dp), tint = c.onSurfaceVariant) }
+                                } else { val on = name == e.category.trim(); CategoryCell(name, on, { if (!e.busy) { focus.clearFocus(); e.category = name } }) { CategoryIcon(name, 52.dp, on) } }
                             }
                         }
                         repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
@@ -304,7 +316,7 @@ private fun QuickCategories(e: Editor, all: () -> Unit) {
                 }
             }
         }
-        if (e.tried) e.categoryError?.let { Text(it, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = c.error, fontSize = 13.sp) }
+        if (e.tried) e.categoryError?.let { Text(it, Modifier.padding(horizontal = 6.dp), color = c.error, fontSize = 13.sp) }
     }
 }
 

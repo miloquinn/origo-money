@@ -213,3 +213,28 @@ extension Array where Element == Entry {
         return diff == 0 ? "与\(label)持平" : "比\(label)\(diff > 0 ? "多" : "少") \(Money.full(abs(diff)))"
     }
 }
+
+/// 一本账里每个分类记过几笔。
+struct CategoryUse {
+    let total: [String: Int]
+    /// 某个类型用过的分类，笔数多的在前。
+    let ranked: [Kind: [String]]
+    init(_ entries: [Entry]) {
+        var kinds: [Kind: [String: Int]] = [:], total: [String: Int] = [:]
+        for entry in entries { kinds[entry.kind, default: [:]][entry.category, default: 0] += 1; total[entry.category, default: 0] += 1 }
+        self.total = total
+        ranked = kinds.mapValues { $0.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key) }
+    }
+}
+
+extension CategorySection {
+    /// 按用途分组，组内顺序固定，不随使用次数变动。
+    static func group(_ names: [String], icons: [String: String]) -> [(title: String, names: [String])] {
+        let groups = Dictionary(grouping: names) { index(of: $0, chosen: icons[$0]) }
+        return groups.sorted { $0.key < $1.key }.map { index, names in
+            let section = all[index]
+            func rank(_ name: String) -> Int { CategoryGroup.of(name).flatMap { section.groups.firstIndex(of: $0.key) } ?? .max }
+            return (title: section.title, names: names.map { (rank($0), $0) }.sorted { $0 < $1 }.map(\.1))
+        }
+    }
+}

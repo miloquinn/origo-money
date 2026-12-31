@@ -149,6 +149,20 @@ fun List<Entry>.comparison(month: String, today: String = Day.today): String? {
     return if (diff == 0L) "与${label}持平" else "比$label${if (diff > 0) "多" else "少"} ${Money.full(abs(diff))}"
 }
 
+/** 一本账里每个分类记过几笔。流水没变就不用重算。 */
+class CategoryUse(entries: List<Entry>) {
+    private val kinds = entries.groupBy({ it.fields.kind }, { it.fields.category }).mapValues { (_, names) -> names.groupingBy { it }.eachCount() }
+    val total: Map<String, Int> = HashMap<String, Int>().apply { for (counts in kinds.values) for ((name, n) in counts) merge(name, n, Int::plus) }
+    /** 某个类型用过的分类，笔数多的在前。 */
+    val ranked: Map<Kind, List<String>> = kinds.mapValues { (_, counts) -> counts.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).map { it.key } }
+}
+
+/** 按用途分组，组内顺序固定，不随使用次数变动。 */
+fun categorySections(names: List<String>, icons: Map<String, String>): List<Pair<CategorySection, List<String>>> =
+    names.groupBy { CategorySection.of(it, icons[it]) }.toSortedMap().map { (section, list) ->
+        section to list.sortedWith(compareBy({ name -> section.groups.indexOf(CategoryGroup.of(name)).takeIf { it >= 0 } ?: Int.MAX_VALUE }, { it }))
+    }
+
 /** 分类面板的搜索结果。没有同名分类时，键盘上点完成就去新建。 */
 class CategoryChoice(names: List<String>, query: String) {
     private val text = query.trim()

@@ -47,3 +47,20 @@ enum class CategoryGroup(val words: List<String>, val tone: CategoryTone, val pa
         fun of(name: String, chosen: String? = null) = entries.firstOrNull { it.key == chosen } ?: entries.firstOrNull { group -> group.words.any { it in name } }
     }
 }
+
+/** 选分类时的用途分组。 */
+enum class CategorySection(val title: String, val groups: List<CategoryGroup>, val words: List<String>) {
+    Eat("吃喝", listOf(CategoryGroup.Food, CategoryGroup.Snack), listOf()),
+    Move("出行", listOf(CategoryGroup.Transport, CategoryGroup.Charge, CategoryGroup.Travel), listOf()),
+    Life("生活", listOf(CategoryGroup.Home, CategoryGroup.Daily, CategoryGroup.Health, CategoryGroup.Beauty, CategoryGroup.Baby, CategoryGroup.Pet, CategoryGroup.Insurance, CategoryGroup.Repair), listOf("通信", "缴费", "快递", "物流")),
+    Play("购物娱乐", listOf(CategoryGroup.Shopping, CategoryGroup.Fun, CategoryGroup.Sport, CategoryGroup.Digital, CategoryGroup.Photo, CategoryGroup.Star), listOf()),
+    Rest("人情其他", listOf(CategoryGroup.Gift, CategoryGroup.Refund, CategoryGroup.Transfer, CategoryGroup.Culture, CategoryGroup.Server, CategoryGroup.Income, CategoryGroup.Business, CategoryGroup.Heart, CategoryGroup.Other), listOf()),
+    ;
+    companion object {
+        /** 先看分类名，换图标不会让分类换组。 */
+        fun of(name: String, chosen: String? = null): CategorySection {
+            val group = CategoryGroup.of(name) ?: CategoryGroup.of("", chosen)
+            return if (group != null) entries.first { group in it.groups } else entries.firstOrNull { section -> section.words.any { it in name } } ?: Rest
+        }
+    }
+}

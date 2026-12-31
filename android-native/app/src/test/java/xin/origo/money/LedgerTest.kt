@@ -52,6 +52,23 @@ class LedgerTest {
         val same = CategoryChoice(names, " app 订阅 "); assertNull(same.fresh); assertEquals("App 订阅", same.exact)
         val long = CategoryChoice(names, "长".repeat(33)); assertTrue(long.tooLong); assertNull(long.fresh)
     }
+    @Test fun categorySections() {
+        val names = listOf("餐饮", "正餐", "快递物流", "通信缴费", "交通住宿", "测试", "人情往来", "数码设备", "无分类", "教育")
+        val got = categorySections(names, mapOf("餐饮" to "star", "测试" to "pet"))
+        assertEquals(listOf(CategorySection.Eat, CategorySection.Move, CategorySection.Life, CategorySection.Play, CategorySection.Rest), got.map { it.first })
+        // 换图标不换组；认不出名字时才看图标。
+        assertEquals(listOf("正餐", "餐饮"), got[0].second); assertEquals(listOf("快递物流", "测试", "通信缴费"), got[2].second)
+        assertEquals(listOf("人情往来", "教育", "无分类"), got.last().second)
+        // 顺序与传入的先后无关。
+        assertEquals(got, categorySections(names.reversed(), mapOf("餐饮" to "star", "测试" to "pet")))
+        for (group in CategoryGroup.entries) assertEquals(1, CategorySection.entries.count { group in it.groups })
+    }
+    @Test fun categoryUse() {
+        val list = listOf(entry(1, "2026-12-01T10:00:00", Kind.Expense, 1, category = "交通"), entry(2, "2026-12-02T10:00:00", Kind.Expense, 1), entry(3, "2026-12-03T10:00:00", Kind.Expense, 1),
+            entry(4, "2026-12-04T10:00:00", Kind.Refund, 1), entry(5, "2026-12-05T10:00:00", Kind.Income, 1, category = "工资"))
+        val use = CategoryUse(list)
+        assertEquals(listOf("餐饮", "交通"), use.ranked[Kind.Expense]); assertEquals(3, use.total["餐饮"]); assertEquals(1, use.total["工资"]); assertNull(use.ranked[Kind.Transfer])
+    }
     @Test fun categoryIcons() {
         val want = mapOf("餐饮" to CategoryGroup.Food, "零食" to CategoryGroup.Snack, "日用百货" to CategoryGroup.Daily, "交通住宿" to CategoryGroup.Travel, "充电出行" to CategoryGroup.Charge, "人情往来" to CategoryGroup.Gift,
             "数字服务" to CategoryGroup.Digital, "转账支出" to CategoryGroup.Transfer, "其他消费" to CategoryGroup.Other, "其他收入" to CategoryGroup.Income, "销售退款" to CategoryGroup.Refund, "管理费用" to CategoryGroup.Business, "服务器与算力" to CategoryGroup.Server)
