@@ -1,5 +1,8 @@
 package xin.origo.money
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -606,6 +611,23 @@ private fun AIProviderEditorDialog(
     var testing by remember { mutableStateOf(false) }
     var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var confirmingDelete by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val keyFocus = remember { FocusRequester() }
+
+    fun apply(preset: AIPreset) {
+        // 旧地址的测试结果不能显示在新地址下。
+        if (testing || fetchingModels) return
+        if (!preset.keepsKey(base)) key = ""
+        name = preset.name
+        base = preset.base
+        modelId = preset.model
+        supportsVision = true
+        fetchedModels = emptyList()
+        testStatus = null
+        error = null
+        tried = false
+        keyFocus.requestFocus()
+    }
 
     fun draft() = AIProvider(
         id = provider?.id ?: UUID.randomUUID().toString().lowercase(),
@@ -646,6 +668,30 @@ private fun AIProviderEditorDialog(
 
                 error?.let { Notice(it, error = true) }
 
+                if (provider == null) {
+                    val preset = AIPreset.DeepSeek
+                    val chosen = preset.matches(base, modelId)
+                    SettingGroup("推荐") {
+                        SettingRow(
+                            preset.name,
+                            note = if (chosen) "地址和模型已填好，粘贴 Key 就能用" else "识图和对话都能用，只需填 Key",
+                            value = if (chosen) "已选用" else "选用",
+                            trailing = if (chosen) Icons.Check else null,
+                            hint = "填入 DeepSeek 的地址和模型"
+                        ) { apply(preset) }
+                        SettingRow("去 DeepSeek 开放平台创建 Key", trailing = OutsideIcon, hint = "打开浏览器") {
+                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preset.keyPage))) }
+                            catch (e: ActivityNotFoundException) { error = "没有可用的浏览器" }
+                        }
+                    }
+                    Text(
+                        "费用由 DeepSeek 收取。识图和对话的内容会从手机直接发给 DeepSeek。",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = c.onSurfaceVariant
+                    )
+                }
+
                 Input(
                     label = "备注名称（选填，如主力视觉）",
                     value = name,
@@ -679,6 +725,7 @@ private fun AIProviderEditorDialog(
                     action = ImeAction.Next,
                     done = { focus.moveFocus(FocusDirection.Down) },
                     secret = true,
+                    requester = keyFocus,
                     help = "仅通过 AndroidKeyStore 加密保存在本机，绝不上传给记元服务器"
                 )
                 PlainInput(

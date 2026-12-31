@@ -503,6 +503,7 @@ struct AISettingsView: View {
 private struct AIProviderEditorSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     let provider: AIProvider?
     let existing: [AIProvider]
@@ -557,6 +558,8 @@ private struct AIProviderEditorSheet: View {
                         Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Color.danger)
                     }.listRowBackground(Color.card)
                 }
+
+                if provider == nil { presetSection }
 
                 Section {
                     TextField("备注名称（选填，如主力视觉）", text: $name)
@@ -689,6 +692,58 @@ private struct AIProviderEditorSheet: View {
             }
         }
         .tint(.clay)
+    }
+
+    private var presetSection: some View {
+        let preset = AIPreset.deepSeek
+        let chosen = preset.matches(base: base, model: model)
+        return Section {
+            Button { apply(preset) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(preset.name).foregroundStyle(Color.ink)
+                        Text(chosen ? "地址和模型已填好，粘贴 Key 就能用" : "识图和对话都能用，只需填 Key")
+                            .font(.footnote)
+                            .foregroundStyle(Color.quiet)
+                    }
+                    Spacer()
+                    if chosen {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.clayText)
+                    } else {
+                        Text("选用").foregroundStyle(Color.clayText)
+                    }
+                }
+            }
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            // 旧地址的测试结果不能显示在新地址下。
+            .disabled(testing || fetchingModels)
+            Button { openURL(preset.keyPage) } label: {
+                HStack {
+                    Text("去 DeepSeek 开放平台创建 Key").foregroundStyle(Color.clayText)
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Color.quiet)
+                }
+            }
+        } header: {
+            Text("推荐")
+        } footer: {
+            Text("费用由 DeepSeek 收取。识图和对话的内容会从手机直接发给 DeepSeek。")
+        }
+        .listRowBackground(Color.card)
+        .listRowSeparatorTint(.hairline)
+    }
+
+    private func apply(_ preset: AIPreset) {
+        if !preset.keepsKey(from: base) { key = "" }
+        name = preset.name
+        base = preset.base
+        model = preset.model
+        supportsVision = true
+        fetchedModels = []
+        testStatus = nil
+        error = nil
+        tried = false
+        focus = .key
     }
 
     private var keyReusedError: String? {

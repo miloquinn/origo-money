@@ -217,4 +217,32 @@ class AISettingsAndVisionTest {
         assertEquals("微信红包", finalPromoted.drafts[0].merchant)
         assertEquals("人情往来", finalPromoted.drafts[0].category)
     }
+
+    @Test
+    fun deepSeekPresetIsReadyExceptKeyAndSkipsThinking() {
+        val preset = AIPreset.DeepSeek
+        val provider = AIProvider("p-ds", AIProviderKind.CUSTOM, preset.name, preset.base, preset.model, "", true, true)
+        assertEquals("请填写 Key", provider.validationError)
+        assertNull(provider.copy(key = "sk-test").validationError)
+
+        val messages = org.json.JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "回复OK"))
+        val body = provider.chatBody(messages, maxTokens = 64)
+        assertEquals("deepseek-flash", body.getString("model"))
+        assertEquals("disabled", body.getJSONObject("thinking").getString("type"))
+        assertEquals(64, body.getInt("max_tokens"))
+
+        // 其他服务和 DeepSeek 其他模型不带这个专有参数
+        assertTrue(!provider.copy(base = "https://api.example.org/v1").chatBody(messages).has("thinking"))
+        assertTrue(!provider.copy(model = "deepseek-v4-pro").chatBody(messages).has("thinking"))
+        assertTrue(!provider.chatBody(messages).has("max_tokens"))
+        // 手动填写时常带 /v1
+        assertTrue(provider.copy(base = "https://api.deepseek.com/v1/").chatBody(messages).has("thinking"))
+    }
+
+    @Test
+    fun presetNeverCarriesAnotherServicesKey() {
+        val preset = AIPreset.DeepSeek
+        listOf("", "https://", " HTTPS://API.DeepSeek.com/v1/ ").forEach { assertTrue(it, preset.keepsKey(it)) }
+        listOf("https://api.example.org/v1", "api.example.org/v1", "http://", "example").forEach { assertTrue(it, !preset.keepsKey(it)) }
+    }
 }

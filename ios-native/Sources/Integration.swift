@@ -171,6 +171,30 @@ enum AISlot: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 预填好的模型服务，用户只需补上自己的 Key。改动时同步 Android 的 AIPreset 和 docs/connect.md。
+struct AIPreset: Sendable {
+    let name, base, model: String
+    let keyPage: URL
+
+    static let deepSeek = AIPreset(
+        name: "DeepSeek Flash",
+        base: "https://api.deepseek.com",
+        model: "deepseek-flash",
+        keyPage: URL(string: "https://platform.deepseek.com/api_keys")!
+    )
+
+    func matches(base: String, model: String) -> Bool {
+        ServiceURL.host(base)?.lowercased() == ServiceURL.host(self.base)
+            && model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == self.model
+    }
+
+    /// 选用预设时，已填的 Key 能否保留。地址还没填或本来就是这家才行，否则别家的 Key 会发给新服务。
+    func keepsKey(from base: String) -> Bool {
+        let typed = base.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return typed.isEmpty || typed == "https://" || ServiceURL.host(typed) == ServiceURL.host(self.base)
+    }
+}
+
 struct AIProvider: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         case origo
@@ -202,6 +226,18 @@ struct AIProvider: Codable, Identifiable, Equatable, Sendable {
     }
 
     var isOrigo: Bool { kind == .origo || id == Self.origoID }
+
+    /// 自定义接口的对话请求体。DeepSeek Flash 默认深度思考，记账用不上且明显变慢，这里关闭。
+    func chatBody(messages: [[String: Any]], maxTokens: Int? = nil) throws -> Data {
+        var body: [String: Any] = [
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "messages": messages,
+            "stream": false
+        ]
+        if let maxTokens { body["max_tokens"] = maxTokens }
+        if AIPreset.deepSeek.matches(base: base, model: model) { body["thinking"] = ["type": "disabled"] }
+        return try JSONSerialization.data(withJSONObject: body)
+    }
 
     var displayName: String {
         if isOrigo { return "元知 AI" }
@@ -756,13 +792,9 @@ enum VisionEngine {
             ["type": "text", "text": "请识别这张截图中的交易信息并严格按 JSON 格式返回。"],
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]]
         ]
-        let body = try JSONSerialization.data(withJSONObject: [
-            "model": provider.model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userContent]
-            ],
-            "stream": false
+        let body = try provider.chatBody(messages: [
+            ["role": "system", "content": systemPrompt],
+            ["role": "user", "content": userContent]
         ])
         let answer = try await ServiceURL.post(
             base.appending(path: "chat/completions"),
@@ -901,12 +933,7 @@ extension Store {
         }
         if let err = provider.validationError { throw serviceError(err) }
         let base = try ServiceURL.root(provider.base, model: true)
-        let body = try JSONSerialization.data(withJSONObject: [
-            "model": provider.model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "messages": [["role": "user", "content": "回复OK"]],
-            "max_tokens": 64,
-            "stream": false
-        ])
+        let body = try provider.chatBody(messages: [["role": "user", "content": "回复OK"]], maxTokens: 64)
         let answer = try await ServiceURL.post(
             base.appending(path: "chat/completions"),
             body,
@@ -996,11 +1023,7 @@ extension Store {
                         parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]])
                     }
                     messages.append(["role": "user", "content": jpeg == nil ? text as Any : parts as Any])
-                    let body = try JSONSerialization.data(withJSONObject: [
-                        "model": provider.model.trimmingCharacters(in: .whitespacesAndNewlines),
-                        "messages": messages,
-                        "stream": false
-                    ])
+                    let body = try provider.chatBody(messages: messages)
                     let answer = try await ServiceURL.post(
                         base.appending(path: "chat/completions"),
                         body,

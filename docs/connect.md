@@ -28,7 +28,16 @@
 
 ## 接入自己的模型
 
-在「设置 → AI 模型」点「添加自定义模型」，支持兼容 OpenAI Chat Completions 的服务：
+在「设置 → AI 模型」点「添加自定义模型」。没有特别偏好时，推荐 DeepSeek Flash，识图和对话都能用：
+
+1. 打开 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)，登录后新建一个 API Key 并复制。
+2. 在「推荐」里点「DeepSeek Flash」，地址和模型会自动填好。
+3. 粘贴 Key，点「测试连接」，通过后保存。
+4. 新模型排在列表末尾。列表里有元知 AI 时，把 DeepSeek 排到它上面，或关掉元知 AI，截图和问题才会直接发给 DeepSeek。
+
+如果当前版本还没有「推荐」，手动填写 API 根地址 `https://api.deepseek.com` 和模型 ID `deepseek-flash`，并打开「支持识图」。费用由 DeepSeek 收取，识图和对话的内容会从手机直接发给 DeepSeek。带「推荐」的版本会对这个模型关闭深度思考，让记账更快。
+
+其他兼容 OpenAI Chat Completions 的服务按下表填写：
 
 | 输入框 | 填什么 | 常见错误 |
 | --- | --- | --- |

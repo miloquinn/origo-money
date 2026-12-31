@@ -216,7 +216,7 @@ private val PhoneIcon = settingIcon("phone", "M8.5 3.75h7a1.75 1.75 0 0 1 1.75 1
 private val ComputerIcon = settingIcon("computer", "M6.5 5.5h11a1.25 1.25 0 0 1 1.25 1.25v8.5H5.25v-8.5a1.25 1.25 0 0 1 1.25-1.25ZM3.25 18.5h17.5")
 internal val ClockIcon = settingIcon("clock", "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 7.5V12l3 2")
 private val GlobeIcon = settingIcon("globe", "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M4 12h16M12 4c2.4 2.3 3.5 5 3.5 8s-1.1 5.7-3.5 8c-2.4-2.3-3.5-5-3.5-8s1.1-5.7 3.5-8Z")
-private val OutsideIcon = settingIcon("outside", "M8 16l8.5-8.5M9.5 7.5h7v7")
+internal val OutsideIcon = settingIcon("outside", "M8 16l8.5-8.5M9.5 7.5h7v7")
 internal val CopyIcon = settingIcon("copy", "M10 8.75h7.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H10a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5ZM5.25 15.25a1 1 0 0 1-1-1v-8a1.5 1.5 0 0 1 1.5-1.5h8a1 1 0 0 1 1 1")
 private val LeaveIcon = settingIcon("leave", "M10.5 4.75H6.25a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h4.25M10 12h9.25M15.75 8.5l3.5 3.5-3.5 3.5")
 

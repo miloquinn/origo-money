@@ -10,7 +10,7 @@ android {
         applicationId = "xin.origo.money"
         minSdk = 26
         targetSdk = 36
-        versionCode = 37
+        versionCode = 38
         versionName = "1.11.0"
         buildConfigField("String", "API", "\"https://money.origo.xin/api\"")
         // 新版清单和安装包只从这些目录读取，按顺序尝试。

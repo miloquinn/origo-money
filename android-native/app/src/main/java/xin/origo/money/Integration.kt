@@ -190,6 +190,27 @@ enum class AIProviderKind(val wire: String) {
     }
 }
 
+/** 预填好的模型服务，用户只需补上自己的 Key。改动时同步 iOS 的 AIPreset 和 docs/connect.md。 */
+data class AIPreset(val name: String, val base: String, val model: String, val keyPage: String) {
+    fun matches(base: String, model: String): Boolean =
+        ServiceURL.host(base)?.lowercase() == ServiceURL.host(this.base) && model.trim().lowercase() == this.model
+
+    /** 选用预设时，已填的 Key 能否保留。地址还没填或本来就是这家才行，否则别家的 Key 会发给新服务。 */
+    fun keepsKey(base: String): Boolean {
+        val typed = base.trim().lowercase()
+        return typed.isEmpty() || typed == "https://" || ServiceURL.host(typed) == ServiceURL.host(this.base)
+    }
+
+    companion object {
+        val DeepSeek = AIPreset(
+            name = "DeepSeek Flash",
+            base = "https://api.deepseek.com",
+            model = "deepseek-flash",
+            keyPage = "https://platform.deepseek.com/api_keys"
+        )
+    }
+}
+
 data class AIProvider(
     val id: String,
     val kind: AIProviderKind,
@@ -201,6 +222,14 @@ data class AIProvider(
     val enabled: Boolean
 ) {
     val isOrigo: Boolean get() = kind == AIProviderKind.ORIGO || id == ORIGO_ID
+
+    /** 自定义接口的对话请求体。DeepSeek Flash 默认深度思考，记账用不上且明显变慢，这里关闭。 */
+    fun chatBody(messages: JSONArray, maxTokens: Int? = null): JSONObject {
+        val body = JSONObject().put("model", model.trim()).put("messages", messages).put("stream", false)
+        if (maxTokens != null) body.put("max_tokens", maxTokens)
+        if (AIPreset.DeepSeek.matches(base, model)) body.put("thinking", JSONObject().put("type", "disabled"))
+        return body
+    }
 
     val displayName: String
         get() {
@@ -829,11 +858,7 @@ object AIEngine {
         }
         provider.validationError?.let { throw ApiError(null, it) }
         val base = serverRoot(provider.base, model = true)
-        val body = JSONObject()
-            .put("model", provider.model.trim())
-            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "回复OK")))
-            .put("max_tokens", 64)
-            .put("stream", false)
+        val body = provider.chatBody(JSONArray().put(JSONObject().put("role", "user").put("content", "回复OK")), maxTokens = 64)
         val res = ServiceURL.post("$base/chat/completions", body, provider.key, timeoutMs = 25_000)
         val msg = res.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
         val content = msg?.optNonNullString("content").orEmpty()
@@ -939,7 +964,7 @@ object AIEngine {
                         .put(JSONObject().put("role", "user").put("content", payloadText))
                     val res = ServiceURL.post(
                         "$base/chat/completions",
-                        JSONObject().put("model", provider.model.trim()).put("messages", messages).put("stream", false),
+                        provider.chatBody(messages),
                         provider.key,
                         timeoutMs = 25_000
                     )
@@ -1004,11 +1029,7 @@ object AIEngine {
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt))
             .put(JSONObject().put("role", "user").put("content", userContent))
-        val body = JSONObject()
-            .put("model", provider.model.trim())
-            .put("messages", messages)
-            .put("stream", false)
-        val res = ServiceURL.post("$base/chat/completions", body, provider.key)
+        val res = ServiceURL.post("$base/chat/completions", provider.chatBody(messages), provider.key)
         val content = res.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optNonNullString("content").orEmpty()
         if (content.isBlank()) throw ApiError(null, "模型未返回有效结果")
         return content
@@ -1094,7 +1115,7 @@ suspend fun MoneyModel.chatWithAI(history: List<ChatTurn>, text: String, jpeg: B
                 messages.put(JSONObject().put("role", "user").put("content", userContent))
                 val res = ServiceURL.post(
                     "$base/chat/completions",
-                    JSONObject().put("model", provider.model.trim()).put("messages", messages).put("stream", false),
+                    provider.chatBody(messages),
                     provider.key
                 )
                 res.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optNonNullString("content").orEmpty()
