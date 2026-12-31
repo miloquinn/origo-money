@@ -22,22 +22,30 @@ internal data class IslandContent(
     val title: String,
     val text: String,
     val working: Boolean,
+    val category: String? = null,
+    val stage: Int = 0,
     val cancellable: Boolean = false,
     val editable: Boolean = false
 )
 
 internal fun islandContent(mode: OverlayMode): IslandContent? = when (mode) {
-    is OverlayMode.Scanning -> IslandContent("识别中", "正在识别这笔付款", "识别完成后自动记账", working = true, cancellable = true)
-    is OverlayMode.Saving -> IslandContent("记账中", "正在记账", "记入个人账本", working = true)
+    is OverlayMode.Scanning -> IslandContent("识别中", "正在识别付款", "认出金额后自动记账", working = true, stage = 1, cancellable = true)
+    is OverlayMode.Saving -> IslandContent("记账中", "正在记账", "记入个人账本", working = true, stage = 2)
     is OverlayMode.AutoRecorded -> {
         val cents = Money.parse(mode.draft.amount)
-        val kind = if (mode.draft.kind == "receivable") "待收款" else Kind.of(mode.draft.kind).label
+        // 绝大多数是支出，不写也不会误会；其他类型才注明。
+        val kind = when {
+            mode.draft.kind == "receivable" -> "待收款"
+            Kind.of(mode.draft.kind) == Kind.Expense -> null
+            else -> Kind.of(mode.draft.kind).label
+        }
         IslandContent(
             chip = islandAmount(cents),
-            title = listOfNotNull("已记账", listOfNotNull(kind, cents?.let(Money::full)).joinToString(" ")).joinToString(" · "),
+            title = listOfNotNull(if (kind == null) "已记账" else "已记账 · $kind", cents?.let(Money::full)).joinToString(" "),
             text = listOf(mode.draft.merchant.trim(), mode.draft.category.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
                 .ifEmpty { "个人账本" },
             working = false,
+            category = mode.draft.category.trim(),
             editable = true
         )
     }
@@ -133,6 +141,10 @@ internal object LiveIsland {
         return true
     }
 
+    fun openNotificationSettings(context: Context): Boolean = runCatching {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    }.isSuccess
+
     fun openSettings(context: Context): Boolean {
         val pkg = context.packageName
         val targets = listOf(
@@ -154,8 +166,13 @@ internal object LiveIsland {
         }
     }
 
+    /** 发通知时账可能已经记好，这里出任何错都只能退回卡片，不能让应用崩溃。 */
     @RequiresApi(36)
-    private fun post(context: Context, id: Int, content: IslandContent, token: Long): Boolean {
+    private fun post(context: Context, id: Int, content: IslandContent, token: Long): Boolean =
+        runCatching { send(context, id, content, token) }.getOrDefault(false)
+
+    @RequiresApi(36)
+    private fun send(context: Context, id: Int, content: IslandContent, token: Long): Boolean {
         val app = context.applicationContext
         val nm = app.getSystemService(NotificationManager::class.java) ?: return false
         nm.createNotificationChannel(
@@ -174,7 +191,9 @@ internal object LiveIsland {
             .setContentText("正在处理一笔记账")
             .build()
         val builder = Notification.Builder(app, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_coin)
+            .setSmallIcon(IslandIcon.small(app, content))
+            .setLargeIcon(IslandIcon.large(app, content))
+            .setColor(IslandIcon.ACCENT)
             .setContentTitle(content.title)
             .setContentText(content.text)
             .setShortCriticalText(content.chip)
@@ -187,7 +206,15 @@ internal object LiveIsland {
             .setPublicVersion(public)
             .setTimeoutAfter(if (content.working) WORKING_TIMEOUT_MS else RESULT_TIMEOUT_MS)
             .addExtras(Bundle().apply { putBoolean(EXTRA_PROMOTE, true) })
-        if (content.working) builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
+        if (content.working) {
+            // 两段分别是识别和记账，走到哪段亮到哪段。
+            builder.setStyle(
+                Notification.ProgressStyle()
+                    .setProgressSegments(List(2) { Notification.ProgressStyle.Segment(50).setColor(IslandIcon.ACCENT) })
+                    .setProgress(content.stage * 50)
+                    .setStyledByProgress(true)
+            )
+        }
         if (content.cancellable) builder.addAction(action("取消", broadcast(app, ACTION_CANCEL, token)))
         if (content.editable) {
             // 通知按钮不能经广播再开页面，必须直接指向 Activity；账目仍只在内存里传。
@@ -202,7 +229,8 @@ internal object LiveIsland {
                 .addAction(action("修改这笔", edit))
                 .addAction(action("完成", broadcast(app, ACTION_DONE, token)))
         }
-        return runCatching { nm.notify(id, builder.build()) }.isSuccess
+        nm.notify(id, builder.build())
+        return true
     }
 
     private fun action(label: String, intent: PendingIntent) = Notification.Action.Builder(null, label, intent).build()

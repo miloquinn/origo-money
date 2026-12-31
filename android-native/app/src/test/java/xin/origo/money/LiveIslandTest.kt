@@ -38,8 +38,10 @@ class LiveIslandTest {
     @Test fun 结果显示金额商家和分类() {
         val c = recorded(draft())
         assertEquals("¥1.00", c.chip)
-        assertEquals("已记账 · 支出 ¥1.00", c.title)
+        assertEquals("已记账 ¥1.00", c.title)
         assertEquals("微信红包 · 人情往来", c.text)
+        assertEquals("人情往来", c.category)
+        assertEquals("已记账 · 收入 ¥1.00", recorded(draft(kind = "income")).title)
         assertEquals("已记账 · 待收款 ¥1.00", recorded(draft(kind = "receivable")).title)
         assertEquals("餐饮", recorded(draft(merchant = " ", category = "餐饮")).text)
     }

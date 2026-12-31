@@ -33,6 +33,9 @@ object AutoBookkeepingPrefs {
     private const val KEY_APPS = "apps"
     private const val KEY_SMS = "sms_debit"
     private const val KEY_WATCH_A11Y = "watch_accessibility"
+    private const val KEY_GUIDE_SEEN = "guide_seen"
+    private const val KEY_KEEP_ALIVE = "guide_keep_alive"
+    private const val KEY_PREVIEWED = "guide_previewed"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -79,6 +82,14 @@ object AutoBookkeepingPrefs {
     fun watchAccessibility(context: Context, watch: Boolean) {
         prefs(context).edit().putBoolean(KEY_WATCH_A11Y, watch).apply()
     }
+
+    /** 新手教程：第一次开启时自动打开一次，后两步由用户自己完成。 */
+    fun isGuideSeen(context: Context): Boolean = prefs(context).getBoolean(KEY_GUIDE_SEEN, false)
+    fun setGuideSeen(context: Context) = prefs(context).edit().putBoolean(KEY_GUIDE_SEEN, true).apply()
+    fun isKeepAliveDone(context: Context): Boolean = prefs(context).getBoolean(KEY_KEEP_ALIVE, false)
+    fun setKeepAliveDone(context: Context) = prefs(context).edit().putBoolean(KEY_KEEP_ALIVE, true).apply()
+    fun isPreviewed(context: Context): Boolean = prefs(context).getBoolean(KEY_PREVIEWED, false)
+    fun setPreviewed(context: Context) = prefs(context).edit().putBoolean(KEY_PREVIEWED, true).apply()
 
     /** 银行动账短信默认关闭，需用户显式开启。 */
     fun isSmsEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SMS, false)

@@ -233,7 +233,7 @@ private val ThemeIcon = settingIcon("theme", "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 
 
 /** 设置里的各级页面。up 是上一级，返回时逐级退回。 */
 private enum class SettingsPage(val up: SettingsPage?) {
-    Home(null), Account(Home), Devices(Account), Activity(Account), Look(Home), AutoBook(Home), Ai(Home), Mcp(Home), Server(Home);
+    Home(null), Account(Home), Devices(Account), Activity(Account), Look(Home), AutoBook(Home), AutoGuide(AutoBook), Ai(Home), Mcp(Home), Server(Home);
     val depth: Int get() = if (up == null) 0 else up.depth + 1
     /** 需要读取账号详情的页面。 */
     val aboutAccount get() = this == Account || up == Account
@@ -337,7 +337,8 @@ fun SettingsScreen(model: MoneyModel, padding: PaddingValues) {
                     IconPanel(model)
                 }
                 SettingsPage.Ai -> Screen("AI 模型", padding, 16.dp, back) { AISettingsContent(model) }
-                SettingsPage.AutoBook -> Screen("自动记账", padding, 16.dp, back) { AutoBookkeepingSettings(model) }
+                SettingsPage.AutoBook -> Screen("自动记账", padding, 16.dp, back) { AutoBookkeepingSettings(model) { open(SettingsPage.AutoGuide) } }
+                SettingsPage.AutoGuide -> Screen("新手教程", padding, 16.dp, back) { AutoBookkeepingGuide(model) }
                 SettingsPage.Mcp -> Screen("MCP 接入", padding, 16.dp, back) { McpSettings(model) }
                 SettingsPage.Server -> Screen("服务器", padding, 12.dp, back) { ServerSettings(model) }
             }

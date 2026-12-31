@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +47,7 @@ internal fun autoBookkeepingStatus(context: Context): String {
 }
 
 @Composable
-fun AutoBookkeepingSettings(model: MoneyModel) {
+fun AutoBookkeepingSettings(model: MoneyModel, openGuide: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var enabled by remember { mutableStateOf(AutoBookkeepingPrefs.isEnabled(context)) }
@@ -57,14 +57,19 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     var notifGranted by remember { mutableStateOf(AutoBookkeeping.isNotificationListenerEnabled(context)) }
     var postNotifGranted by remember { mutableStateOf(AutoBookkeeping.hasPostNotificationsPermission(context)) }
     var islandAllowed by remember { mutableStateOf(LiveIsland.allowed(context)) }
+    var guide by remember { mutableStateOf(GuideProgress.read(context)) }
+    var guideAfterPermission by rememberSaveable { mutableStateOf(false) }
     var apps by remember { mutableStateOf(AutoBookkeepingPrefs.enabledApps(context)) }
     var smsEnabled by remember { mutableStateOf(AutoBookkeepingPrefs.isSmsEnabled(context)) }
-    var localPreview by remember { mutableStateOf<VisionOverlayState?>(null) }
+    var localPreview by remember { mutableStateOf(false) }
 
     val requestPostNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         postNotifGranted = ok || AutoBookkeeping.hasPostNotificationsPermission(context)
         islandAllowed = LiveIsland.allowed(context)
-        if (!postNotifGranted) model.toast = "未允许通知提醒，锁屏捕获将无法弹出提示"
+        if (guideAfterPermission) {
+            guideAfterPermission = false
+            openGuide()
+        } else if (!postNotifGranted) model.toast = "未允许通知提醒，锁屏捕获将无法弹出提示"
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -75,6 +80,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
                 notifGranted = AutoBookkeeping.isNotificationListenerEnabled(context)
                 postNotifGranted = AutoBookkeeping.hasPostNotificationsPermission(context)
                 islandAllowed = LiveIsland.allowed(context)
+                guide = GuideProgress.read(context)
                 enabled = AutoBookkeepingPrefs.isEnabled(context)
                 autoCapture = AutoBookkeepingPrefs.isAutoCaptureEnabled(context)
                 floatingTrigger = AutoBookkeepingPrefs.isFloatingTriggerEnabled(context)
@@ -87,11 +93,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     }
 
     fun openAccessibility() {
-        try {
-            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        } catch (_: ActivityNotFoundException) {
-            model.toast = "无法打开系统无障碍设置"
-        }
+        if (!openAccessibilitySettings(context)) model.toast = "无法打开系统无障碍设置"
     }
 
     fun openNotificationAccess() {
@@ -105,34 +107,30 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
         }
     }
 
-    fun openAppInfo() {
-        try {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null)
-                )
-            )
-        } catch (_: ActivityNotFoundException) {
-            model.toast = "无法打开应用信息"
-        }
+    fun openInfo() {
+        if (!openAppInfo(context)) model.toast = "无法打开应用信息"
     }
+
+    if (guide.current != null) GuideEntry(guide, openGuide)
 
     SettingGroup {
         AiSwitchRow(
-            title = "启用无障碍视觉记账",
-            note = "直接截取付款画面交由你配置的视觉 AI 识别，彻底告别本地文字提取与正则误判。",
+            title = "启用自动记账",
+            note = "付款后自动识别并记入个人账本。",
             checked = enabled
         ) { next ->
             enabled = next
             AutoBookkeepingPrefs.setEnabled(context, next)
+            guide = GuideProgress.read(context)
+            val first = next && guide.current != null && !AutoBookkeepingPrefs.isGuideSeen(context)
             if (next && Build.VERSION.SDK_INT >= 33 && !postNotifGranted) {
+                guideAfterPermission = first // 先处理完系统弹窗再进教程
                 requestPostNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+            } else if (first) openGuide()
         }
         SettingRow(
-            title = "无障碍服务（纯视觉截屏）",
-            note = "用于下拉磁贴一键识图、侧边快记浮标与支付结果页自动截屏，不读取密码框或锁屏。",
+            title = "无障碍服务",
+            note = "付款后截取画面，不读密码框和锁屏。",
             value = when {
                 !a11yGranted -> "未授权"
                 enabled && AutoBookkeeping.serviceRunning -> "运行中"
@@ -143,7 +141,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
         )
         SettingRow(
             title = "通知读取（可选补充）",
-            note = "用于免密扣款与锁屏交易提醒，经微信官方支付标题门禁过滤后交 AI 解析，绝不读私聊。",
+            note = "补充免密扣款和锁屏时的付款，不读私聊。",
             value = when {
                 !notifGranted -> "未授权"
                 enabled && AutoBookkeeping.notificationRunning -> "运行中"
@@ -155,7 +153,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
         if (enabled && LiveIsland.supported()) {
             SettingRow(
                 title = "实时动态（流体云）",
-                note = "识别进度和记账结果显示在状态栏胶囊里，需要你确认时才弹出卡片。未开启时都用卡片。",
+                note = "在状态栏显示识别和记账结果，没开时改用卡片。",
                 value = when {
                     !islandAllowed -> "未开启"
                     LiveIsland.refused -> "系统未放行"
@@ -170,16 +168,16 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
         }
         if (enabled) {
             SettingRow(
-                title = "后台保活与耗电管理",
-                note = "系统清理后台时会关掉无障碍。请在最近任务里锁定记元，并允许自启动和完全后台行为。",
+                title = "后台保活",
+                note = "允许自启动和完全后台行为，并在最近任务里锁定记元。",
                 value = "去设置",
-                onClick = ::openAppInfo
+                onClick = ::openInfo
             )
         }
         if (Build.VERSION.SDK_INT >= 33 && notifGranted && !postNotifGranted) {
             SettingRow(
                 title = "允许记账提醒通知",
-                note = "锁屏时用于弹出点按记账提醒（锁屏隐藏金额与商户）。",
+                note = "锁屏时提醒你记账，不显示金额和商家。",
                 value = "去开启",
                 onClick = { requestPostNotif.launch(Manifest.permission.POST_NOTIFICATIONS) }
             )
@@ -187,21 +185,21 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     }
 
     if (!a11yGranted) {
-        Notice("开启无障碍服务后，还可在系统下拉控制中心添加「记元识图」快捷磁贴，在任意支付或外卖订单页一键截屏识图。")
+        Notice("开启无障碍后才能自动记账。")
         PrimaryButton("前往系统无障碍开启", Modifier.fillMaxWidth()) { openAccessibility() }
         SettingGroup {
             SettingRow(
                 title = "打开应用信息",
-                note = "若系统提示“受限制的设置”，请在右上角菜单中允许后再开启无障碍或通知读取。",
-                onClick = ::openAppInfo
+                note = "系统提示「受限制的设置」时，在右上角菜单里允许。",
+                onClick = ::openInfo
             )
         }
     }
 
-    SettingGroup("纯视觉触发方式") {
+    SettingGroup("识别方式") {
         AiSwitchRow(
-            title = "支付应用侧边快记浮标",
-            note = "在勾选的支付应用内边缘显示可拖动小圆钮，点一下立刻截屏识图；离开自动隐藏。",
+            title = "侧边快记按钮",
+            note = "在支付应用边缘显示小圆钮，点一下就识别当前页面。",
             checked = floatingTrigger,
             enabled = enabled
         ) { next ->
@@ -209,8 +207,8 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             AutoBookkeepingPrefs.setFloatingTriggerEnabled(context, next)
         }
         AiSwitchRow(
-            title = "支付结果页自动截屏识图",
-            note = "切入已知付款成功或账单详情页时自动截屏交视觉 AI（非交易页自动静默，带窗口防重冷却）。",
+            title = "付款后自动识别",
+            note = "付款成功或打开账单详情时自动识别，其他页面不会打扰。",
             checked = autoCapture,
             enabled = enabled
         ) { next ->
@@ -218,9 +216,8 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             AutoBookkeepingPrefs.setAutoCaptureEnabled(context, next)
         }
         SettingRow(
-            title = "下拉控制中心快捷磁贴",
-            note = "在系统控制中心编辑并添加「记元识图」，在任意 App 画面下拉轻点即可截屏记账。",
-            value = "推荐",
+            title = "控制中心快捷开关",
+            note = "在控制中心添加「记元识图」，任何页面都能下拉点一下记账。",
             trailing = null
         )
     }
@@ -238,7 +235,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
         }
         AiSwitchRow(
             title = "银行动账短信与通知",
-            note = "默认关闭，需开启通知读取；覆盖银行短信与主流银行官方 App，过滤验证码与广告后交 AI 提取。",
+            note = "需要先开启通知读取，会过滤验证码和广告。",
             checked = smsEnabled,
             enabled = enabled && notifGranted
         ) { next ->
@@ -248,18 +245,16 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     }
 
     SettingGroup {
-        SettingRow("预览悬浮确认卡片", note = "用示例数据看看卡片效果，不会入账。") {
+        if (guide.current == null) SettingRow("新手教程", onClick = openGuide)
+        SettingRow("预览确认卡片", note = "用示例看看效果，不会入账。") {
             if (!enabled || !a11yGranted || !AutoBookkeeping.showPreviewOverlay(model.origoUser)) {
-                localPreview = VisionOverlayState(
-                    initialMode = OverlayMode.Ready(AutoBookkeeping.demoVisionResult(model.origoUser)),
-                    preview = true
-                ).apply { visible = true }
+                localPreview = true
             }
         }
     }
     if (enabled && islandAllowed) {
         SettingGroup {
-            SettingRow("预览实时动态", note = "用示例数据看看胶囊效果，不会入账。") {
+            SettingRow("预览实时动态", note = "用示例看看效果，不会入账。") {
                 LiveIsland.retry()
                 val shown = LiveIsland.preview(context) { model.toast = "系统没有放行实时动态，将继续使用卡片" }
                 if (!shown) model.toast = "实时动态暂不可用"
@@ -279,33 +274,43 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             SettingRow("清空排查日志") { AutoBookkeeping.clearDiagnostics() }
         }
     }
-    SettingNote("使用你在「设置 → AI 模型」中排好的识图模型优先级与自动回退规则，默认记入个人账本。也支持直接用「系统分享 → 记元」识别相册截图。")
+    SettingNote("识别使用「设置 → AI 模型」里排好的模型。相册里的截图也可以分享给记元识别。")
 
-    localPreview?.let { previewState ->
-        Dialog(
-            onDismissRequest = { localPreview = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+    if (localPreview) PreviewCardDialog(model) { localPreview = false }
+}
+
+/** 在应用内显示示例确认卡片，不依赖无障碍服务。 */
+@Composable
+internal fun PreviewCardDialog(model: MoneyModel, close: () -> Unit) {
+    val state = remember {
+        VisionOverlayState(
+            initialMode = OverlayMode.Ready(AutoBookkeeping.demoVisionResult(model.origoUser)),
+            preview = true
+        ).apply { visible = true }
+    }
+    Dialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            Modifier.fillMaxWidth().clickable(onClick = close).padding(vertical = 24.dp),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Box(
-                Modifier.fillMaxWidth().clickable { localPreview = null }.padding(vertical = 24.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                VisionOverlayCard(
-                    state = previewState,
-                    onCategoryPick = { previewState.category = it },
-                    onSelectDraft = {},
-                    onSaveCurrent = {
-                        model.toast = "预览已确认，未写入账本"
-                        localPreview = null
-                    },
-                    onEditDraft = { _, _ -> localPreview = null },
-                    onKeepDuplicate = { localPreview = null },
-                    onCancelDuplicate = { localPreview = null },
-                    onRetry = { localPreview = null },
-                    onOpenApp = { localPreview = null },
-                    onDismiss = { localPreview = null }
-                )
-            }
+            VisionOverlayCard(
+                state = state,
+                onCategoryPick = { state.category = it },
+                onSelectDraft = {},
+                onSaveCurrent = {
+                    model.toast = "预览已确认，未写入账本"
+                    close()
+                },
+                onEditDraft = { _, _ -> close() },
+                onKeepDuplicate = close,
+                onCancelDuplicate = close,
+                onRetry = close,
+                onOpenApp = close,
+                onDismiss = close
+            )
         }
     }
 }
