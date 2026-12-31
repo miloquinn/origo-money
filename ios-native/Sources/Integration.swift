@@ -27,6 +27,12 @@ enum ServiceURL {
         return out
     }
 
+    /// 手动输入的地址常漏写开头，补上 https:// 再校验和保存。
+    static func typed(_ value: String) -> String {
+        let text = clean(value)
+        return text.isEmpty || text.contains("://") ? text : "https://" + text
+    }
+
     static func host(_ value: String) -> String? {
         guard let c = URLComponents(string: clean(value)), let h = c.host, !h.isEmpty else { return nil }
         return c.port.map { "\(h):\($0)" } ?? h
@@ -34,7 +40,7 @@ enum ServiceURL {
 
     static func baseError(_ value: String) -> String? {
         let text = clean(value)
-        if text.isEmpty { return "请填写 API 根地址" }
+        if text.isEmpty { return "请填写地址" }
         guard let c = URLComponents(string: text), c.scheme?.lowercased() == "https", host(text) != nil else {
             return "请填写以 https:// 开头的完整地址"
         }
@@ -42,7 +48,7 @@ enum ServiceURL {
             return "地址里不能带账号、参数或 #"
         }
         if c.path.hasSuffix("/chat/completions") {
-            return "只填根地址，去掉末尾的 /chat/completions"
+            return "地址末尾不要带 /chat/completions"
         }
         return nil
     }
@@ -164,11 +170,8 @@ enum AISlot: String, CaseIterable, Identifiable, Sendable {
     case chat
     var id: Self { self }
     var title: String { self == .vision ? "识图模型" : "对话模型" }
-    var subtitle: String {
-        self == .vision
-            ? "用于快捷截屏记账与对话传图，自动跳过不支持视觉的模型。"
-            : "用于文字记账、追问改稿与账本对话。"
-    }
+    /// 单个模型在这一用途下的开关名称。
+    var toggleTitle: String { self == .vision ? "用于识图" : "用于对话" }
 }
 
 /// 预填好的模型服务，用户只需补上自己的 Key。改动时同步 Android 的 AIPreset 和 docs/connect.md。
@@ -186,12 +189,6 @@ struct AIPreset: Sendable {
     func matches(base: String, model: String) -> Bool {
         ServiceURL.host(base)?.lowercased() == ServiceURL.host(self.base)
             && model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == self.model
-    }
-
-    /// 选用预设时，已填的 Key 能否保留。地址还没填或本来就是这家才行，否则别家的 Key 会发给新服务。
-    func keepsKey(from base: String) -> Bool {
-        let typed = base.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return typed.isEmpty || typed == "https://" || ServiceURL.host(typed) == ServiceURL.host(self.base)
     }
 }
 
@@ -249,21 +246,21 @@ struct AIProvider: Codable, Identifiable, Equatable, Sendable {
         return model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "自定义模型" : model
     }
 
-    var detailSubtitle: String {
-        if isOrigo {
-            let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (m.isEmpty || m == "auto") ? "官方额度 · 自动选择模型" : "官方额度 · \(m)"
-        }
-        let host = ServiceURL.host(base) ?? "未填地址"
-        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cap = supportsVision ? "识图/对话" : "仅对话"
-        return "\(host) · \(m.isEmpty ? "未填模型" : m) · \(cap)"
+    /// 列表里名称下方的一句说明，只写名称里看不出来的信息。
+    func note(enabled: Bool) -> String {
+        if validationError != nil { return "没填完整，暂时用不了" }
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var parts = [named && !AIPreset.deepSeek.matches(base: base, model: model) ? id : "自己的 Key"]
+        if !supportsVision { parts.append("仅对话") }
+        if !enabled { parts.append("已停用") }
+        return parts.joined(separator: " · ")
     }
 
     var validationError: String? {
         if isOrigo { return nil }
         if let err = ServiceURL.baseError(base) { return err }
-        if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "请填写模型名" }
+        if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "请填写模型" }
         if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "请填写 Key" }
         return nil
     }
@@ -383,6 +380,65 @@ struct AIModelSettings: Codable, Equatable, Sendable {
             if slot == .vision, !provider.supportsVision { return false }
             return true
         }
+    }
+
+    /// 现在排在最前、能直接用的模型。合并设置时以对话为准，能不能识图由页面另行提示。
+    func current(for slot: AISlot?, origoAccount: Bool) -> AIProvider? {
+        runnableProviders(for: slot ?? .chat, origoAccount: origoAccount).first
+    }
+
+    /// 元知 AI 积分用完时的一句说明，写清接下来由谁接手。
+    func spentNote(for slot: AISlot?, origoAccount: Bool) -> String {
+        guard current(for: slot, origoAccount: origoAccount)?.isOrigo == true else { return "积分已用完" }
+        func next(_ slot: AISlot) -> String? {
+            runnableProviders(for: slot, origoAccount: origoAccount).first { !$0.isOrigo }?.displayName
+        }
+        if let slot { return next(slot).map { "积分已用完，会改用「\($0)」" } ?? "积分已用完" }
+        // 合并设置时，接手对话的模型不一定能识图。
+        guard let chat = next(.chat) else { return "积分已用完" }
+        guard let vision = next(.vision) else { return "积分已用完，对话会改用「\(chat)」，截图暂时没有模型可用" }
+        return chat == vision ? "积分已用完，会改用「\(chat)」" : "积分已用完，对话会改用「\(chat)」，截图会改用「\(vision)」"
+    }
+
+    // 以下改动都返回新的一份，保存由调用方负责。规则改动时同步 Android 的 AIModelSettings。
+
+    func adding(_ provider: AIProvider, origoAccount: Bool) -> AIModelSettings {
+        var next = normalized(origoAccount: origoAccount)
+        next.providers.append(provider)
+        next.visionOrder.append(provider.id)
+        next.chatOrder.append(provider.id)
+        if !provider.supportsVision { next.visionDisabled.insert(provider.id) }
+        return next
+    }
+
+    func updating(_ provider: AIProvider, enabled: Bool, for slot: AISlot?, origoAccount: Bool) -> AIModelSettings {
+        var next = normalized(origoAccount: origoAccount)
+        guard let index = next.providers.firstIndex(where: { $0.id == provider.id }) else { return next }
+        let couldSee = next.providers[index].supportsVision
+        next.providers[index] = provider
+        if !provider.supportsVision {
+            next.visionDisabled.insert(provider.id)
+        } else if !couldSee {
+            next.visionDisabled.remove(provider.id)
+        }
+        if slot == .vision, !provider.supportsVision { return next }
+        return next.settingEnabled(enabled, id: provider.id, for: slot)
+    }
+
+    func removing(_ id: String, origoAccount: Bool) -> AIModelSettings {
+        var next = normalized(origoAccount: origoAccount)
+        next.providers.removeAll { $0.id == id && !$0.isOrigo }
+        return next.normalized(origoAccount: origoAccount)
+    }
+
+    func settingEnabled(_ enabled: Bool, id: String, for slot: AISlot?) -> AIModelSettings {
+        var next = self
+        switch slot {
+        case .vision: if enabled { next.visionDisabled.remove(id) } else { next.visionDisabled.insert(id) }
+        case .chat: if enabled { next.chatDisabled.remove(id) } else { next.chatDisabled.insert(id) }
+        case nil: if let index = next.providers.firstIndex(where: { $0.id == id }) { next.providers[index].enabled = enabled }
+        }
+        return next
     }
 
     func summary(for slot: AISlot, origoAccount: Bool) -> String {
@@ -923,14 +979,6 @@ extension Store {
     /// 单条模型连通性测试（仅做极小请求或状态探测，不记账）。
     func testAIProvider(_ provider: AIProvider) async throws -> String {
         let start = Date.now
-        if provider.isOrigo {
-            guard origoAccount else { throw serviceError("仅官方服务器元知账号可用") }
-            let info = try await api.origoAIStatus()
-            let elapsed = String(format: "%.1fs", Date.now.timeIntervalSince(start))
-            return info.hasQuota
-                ? "连接正常 · 剩余 \(String(format: "%.2f", info.availablePoints)) 积分（\(elapsed)）"
-                : "已连通但积分不足（0 积分），将自动回退到下方模型"
-        }
         if let err = provider.validationError { throw serviceError(err) }
         let base = try ServiceURL.root(provider.base, model: true)
         let body = try provider.chatBody(messages: [["role": "user", "content": "回复OK"]], maxTokens: 64)

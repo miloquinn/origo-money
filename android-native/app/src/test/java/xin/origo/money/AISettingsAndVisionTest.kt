@@ -239,10 +239,67 @@ class AISettingsAndVisionTest {
         assertTrue(provider.copy(base = "https://api.deepseek.com/v1/").chatBody(messages).has("thinking"))
     }
 
-    @Test
-    fun presetNeverCarriesAnotherServicesKey() {
+    @Test fun typedAddressGetsHttpsOnlyWhenSchemeMissing() {
+        assertEquals("https://api.example.org/v1", ServiceURL.typed(" api.example.org/v1/ "))
+        assertEquals("http://api.example.org", ServiceURL.typed("http://api.example.org"))
+        assertEquals("", ServiceURL.typed("  "))
+    }
+
+    @Test fun currentSkipsDisabledAndIncompleteModels() {
+        val base = AIModelSettings(providers = listOf(AIProvider.origoDefault, textOnlyCustom, visionCustom)).normalized(true)
+        assertEquals(AIProvider.ORIGO_ID, base.current(null, true)?.id)
+        val off = base.settingEnabled(false, AIProvider.ORIGO_ID, null)
+        assertEquals("p-text", off.current(null, true)?.id)
+        // 合并设置下截图跳过只会文字的模型
+        assertEquals("p-vision", off.current(AISlot.VISION, true)?.id)
+        assertNull(AIModelSettings(providers = listOf(visionCustom.copy(key = ""))).normalized(false).current(null, false))
+    }
+
+    @Test fun addingUpdatingAndRemovingKeepOrderAndSwitches() {
+        val start = AIModelSettings.initial(true).adding(textOnlyCustom, true).adding(visionCustom, true)
+        assertEquals(listOf(AIProvider.ORIGO_ID, "p-text", "p-vision"), start.visionOrder)
+        assertEquals(setOf("p-text"), start.visionDisabled)
+
+        // 开启识图后，识图列表里也能用
+        val sees = start.updating(textOnlyCustom.copy(supportsVision = true), true, null, true)
+        assertTrue(sees.visionDisabled.isEmpty())
+
+        // 分开设置时只动当前用途的开关
+        val split = start.copy(separateModes = true)
+        val chatOff = split.updating(visionCustom, false, AISlot.CHAT, true)
+        assertEquals(setOf("p-vision"), chatOff.chatDisabled)
+        assertTrue(chatOff.isEnabled("p-vision", AISlot.VISION, true))
+        assertTrue(chatOff.providers.first { it.id == "p-vision" }.enabled)
+        // 识图页里关掉识图能力，不会被开关重新打开
+        assertEquals(setOf("p-text", "p-vision"), split.updating(visionCustom.copy(supportsVision = false), true, AISlot.VISION, true).visionDisabled)
+
+        val removed = chatOff.removing("p-vision", true)
+        assertEquals(listOf(AIProvider.ORIGO_ID, "p-text"), removed.chatOrder)
+        assertTrue(removed.chatDisabled.isEmpty())
+        // 元知 AI 只能停用，不能删除
+        assertEquals(start.providers, start.removing(AIProvider.ORIGO_ID, true).providers)
+    }
+
+    @Test fun spentNoteNamesWhoTakesOver() {
+        fun note(vararg rest: AIProvider, slot: AISlot? = null) =
+            AIModelSettings(providers = rest.toList(), separateModes = slot != null).normalized(true).spentNote(slot, true)
+        val origo = AIProvider.origoDefault
+        assertEquals("积分已用完", note(origo))
+        assertEquals("积分已用完，会改用「自定义视觉」", note(origo, visionCustom))
+        assertEquals("积分已用完，对话会改用「DeepSeek 文本」，截图暂时没有模型可用", note(origo, textOnlyCustom))
+        assertEquals("积分已用完，对话会改用「DeepSeek 文本」，截图会改用「自定义视觉」", note(origo, textOnlyCustom, visionCustom))
+        assertEquals("积分已用完，会改用「自定义视觉」", note(origo, visionCustom, slot = AISlot.VISION))
+        // 元知 AI 只是备用时，没有谁需要接手
+        assertEquals("积分已用完", note(visionCustom, origo))
+    }
+
+    @Test fun modelNoteOnlyShowsWhatTheNameDoesNot() {
         val preset = AIPreset.DeepSeek
-        listOf("", "https://", " HTTPS://API.DeepSeek.com/v1/ ").forEach { assertTrue(it, preset.keepsKey(it)) }
-        listOf("https://api.example.org/v1", "api.example.org/v1", "http://", "example").forEach { assertTrue(it, !preset.keepsKey(it)) }
+        val deepSeek = visionCustom.copy(name = preset.name, base = preset.base, model = preset.model)
+        assertEquals("自己的 Key", deepSeek.note(true))
+        assertEquals("gpt-4o-mini", visionCustom.note(true))
+        assertEquals("自己的 Key", visionCustom.copy(name = "").note(true))
+        assertEquals("deepseek-chat · 仅对话 · 已停用", textOnlyCustom.note(false))
+        assertEquals("没填完整，暂时用不了", visionCustom.copy(key = "").note(true))
     }
 }

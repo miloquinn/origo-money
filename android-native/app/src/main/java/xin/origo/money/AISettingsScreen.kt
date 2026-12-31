@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -15,11 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -35,10 +33,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -51,10 +53,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.list.mochiListDivider
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
@@ -64,9 +67,9 @@ internal val SparkIcon = settingIcon(
 )
 private val UpArrowIcon = settingIcon("up_arrow", "M12 19V5M6.5 10.5L12 5l5.5 5.5")
 private val DownArrowIcon = settingIcon("down_arrow", "M12 5v14M6.5 13.5L12 19l5.5-5.5")
-private val BoltIcon = settingIcon("bolt", "M13 3L5 14h6l-1 7 8-11h-6l1-7Z")
+private val MoreIcon = settingIcon("more", "M6 12h.1M12 12h.1M18 12h.1")
 
-/** 高自由度 AI 模型设置：合并/分开设置、元知 AI 实时额度与选模、无限自定义接口、排序与自动回退。 */
+/** AI 模型设置：正在用哪个，用不了时换哪个。单个模型的开关、选模、测试和删除都在它自己的弹窗里。 */
 @Composable
 fun AISettingsContent(model: MoneyModel, onChanged: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
@@ -79,29 +82,32 @@ fun AISettingsContent(model: MoneyModel, onChanged: (() -> Unit)? = null) {
     var loadingOrigo by remember { mutableStateOf(false) }
     var origoError by remember { mutableStateOf<String?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var testFeedback by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
-    var editingProvider by remember { mutableStateOf<AIProvider?>(null) }
-    var addingCustom by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<AIProvider?>(null) }
+    var showingOrigo by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(false) }
     var confirmingReset by remember { mutableStateOf(false) }
-    var origoPickerOpen by remember { mutableStateOf(false) }
 
-    val activeSlot: AISlot? = if (settings.separateModes) selectedSlot else null
-    val ordered = remember(settings, activeSlot, model.origoUser) {
-        settings.displayedProviders(activeSlot, model.origoUser)
-    }
+    val slot: AISlot? = if (settings.separateModes) selectedSlot else null
+    val usable = !settings.unavailable
+    val ordered = remember(settings, slot, model.origoUser) { settings.displayedProviders(slot, model.origoUser) }
+    val current = remember(settings, slot, model.origoUser) { settings.current(slot, model.origoUser) }
+    val sorting = sortMode && ordered.size > 1
 
-    fun persist(next: AIModelSettings) {
-        saveError = null
+    /** 保存成功返回 null，失败返回原因。填写页用它决定要不要留在原处，不在主页面留下提示。 */
+    fun commit(next: AIModelSettings): String? {
         val clean = next.normalized(model.origoUser)
         try {
             model.saveAISettings(clean)
             settings = clean
             onChanged?.invoke()
+            return null
         } catch (e: Exception) {
-            saveError = e.message ?: "保存失败，请重试。"
+            return e.message ?: "保存失败，请重试。"
         }
     }
+
+    fun persist(next: AIModelSettings) { saveError = commit(next) }
 
     fun refreshOrigo() {
         if (!model.origoUser || loadingOrigo) return
@@ -110,6 +116,8 @@ fun AISettingsContent(model: MoneyModel, onChanged: (() -> Unit)? = null) {
         scope.launch {
             try {
                 origoStatus = model.api.origoAIStatus()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 origoError = (e as? ApiError)?.message ?: "暂时无法查询元知 AI 额度"
             } finally {
@@ -136,340 +144,134 @@ fun AISettingsContent(model: MoneyModel, onChanged: (() -> Unit)? = null) {
 
     saveError?.let { Notice(it, error = true) }
 
-    // 1. 合并 / 分开设置
-    SettingGroup {
-        AiSwitchRow(
-            title = "识图与对话分开设置",
-            note = if (settings.separateModes) "识图模型与对话模型各自独立排序" else "识图与对话共用同一套优先级",
-            checked = settings.separateModes,
-            enabled = !settings.unavailable
-        ) { next ->
-            val norm = settings.normalized(model.origoUser)
-            var updated = norm.copy(separateModes = next)
-            if (next) {
-                val baseOrder = norm.providers.map { it.id }
-                val globallyDisabled = norm.providers.filter { !it.enabled }.mapTo(HashSet()) { it.id }
-                val origoModel = norm.providers.firstOrNull { it.isOrigo }?.model ?: "auto"
-                updated = updated.copy(
-                    visionOrder = norm.visionOrder.ifEmpty { baseOrder },
-                    chatOrder = norm.chatOrder.ifEmpty { baseOrder },
-                    visionDisabled = norm.visionDisabled + globallyDisabled,
-                    chatDisabled = norm.chatDisabled + globallyDisabled,
-                    origoVisionModel = if (norm.origoVisionModel == "auto") origoModel else norm.origoVisionModel,
-                    origoChatModel = if (norm.origoChatModel == "auto") origoModel else norm.origoChatModel
-                )
-            }
-            persist(updated)
-        }
-        if (settings.separateModes) {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Segments(
-                    listOf(AISlot.VISION.title, AISlot.CHAT.title),
-                    if (selectedSlot == AISlot.VISION) 0 else 1
-                ) { selectedSlot = if (it == 0) AISlot.VISION else AISlot.CHAT }
-            }
-        }
-    }
-    SettingNote(activeSlot?.subtitle ?: "截屏识图、无障碍识图与对话传图统一使用支持视觉的模型；合并模式下按下方顺序共用。")
-
-    // 2. 官方元知 AI 额度与选模（严格仅官方服务器 + 元知账号可见）
-    if (model.origoUser) {
-        val currentOrigoModel = when (activeSlot) {
-            AISlot.VISION -> settings.origoVisionModel
-            AISlot.CHAT -> settings.origoChatModel
-            null -> settings.providers.firstOrNull { it.isOrigo }?.model ?: "auto"
-        }
-        val selectableModels = remember(origoStatus, activeSlot, settings.separateModes) {
-            val all = origoStatus?.models.orEmpty()
-            if (activeSlot == AISlot.VISION || !settings.separateModes) all.filter { it.vision } else all
-        }
-        val currentOrigoLabel = if (currentOrigoModel == "auto") {
-            "自动选择（推荐）"
-        } else {
-            selectableModels.firstOrNull { it.id == currentOrigoModel }?.label ?: currentOrigoModel
-        }
-        val quotaNote = when {
-            origoStatus != null -> if (origoStatus!!.hasQuota) {
-                "剩余 ${String.format("%.2f", origoStatus!!.availablePoints)} 积分"
-            } else {
-                "积分已用完，将自动回退至下方模型"
-            }
-            loadingOrigo -> "正在查询额度…"
-            origoError != null -> origoError!!
-            else -> "使用当前元知账号自有额度"
-        }
-
-        SettingGroup("官方服务") {
-            SettingRow(
-                title = "元知 AI 额度",
-                icon = SparkIcon,
-                note = quotaNote,
-                noteColor = when {
-                    origoStatus?.hasQuota == false -> t.warnInk
-                    origoError != null -> c.error
-                    else -> c.onSurfaceVariant
-                },
-                trailing = SyncIcon,
-                enabled = !loadingOrigo && !settings.unavailable,
-                loading = loadingOrigo,
-                hint = "刷新元知 AI 额度"
-            ) { refreshOrigo() }
-
-            Box {
-                SettingRow(
-                    title = if (activeSlot == null) "元知 AI 模型" else "元知 AI（${activeSlot.title}）",
-                    value = currentOrigoLabel,
-                    enabled = !settings.unavailable
-                ) { origoPickerOpen = true }
-                DropdownMenu(
-                    expanded = origoPickerOpen,
-                    onDismissRequest = { origoPickerOpen = false },
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = c.surfaceContainerLow
-                ) {
-                    fun selectModel(id: String) {
-                        origoPickerOpen = false
-                        val updated = when (activeSlot) {
-                            AISlot.VISION -> settings.copy(origoVisionModel = id)
-                            AISlot.CHAT -> settings.copy(origoChatModel = id)
-                            null -> settings.copy(
-                                providers = settings.providers.map { if (it.isOrigo) it.copy(model = id) else it }
-                            )
-                        }
-                        persist(updated)
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "自动选择（推荐）",
-                                fontWeight = if (currentOrigoModel == "auto") FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (currentOrigoModel == "auto") t.clayText else c.onSurface
-                            )
-                        },
-                        onClick = { selectModel("auto") }
-                    )
-                    selectableModels.forEach { item ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    item.label,
-                                    fontWeight = if (currentOrigoModel == item.id) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (currentOrigoModel == item.id) t.clayText else c.onSurface
-                                )
-                            },
-                            onClick = { selectModel(item.id) }
-                        )
-                    }
-                }
-            }
-        }
-        SettingNote("官方服务器登录后默认优先使用元知 AI；额度不足（402）时自动切到列表中的下一个自定义模型。")
+    if (settings.separateModes) {
+        Segments(listOf(AISlot.VISION.title, AISlot.CHAT.title), selectedSlot.ordinal) { selectedSlot = AISlot.entries[it] }
     }
 
-    // 3. 模型调用顺序（自动回退 + 自由排序 + 单条测试 + 增删改）
-    val listHeader = activeSlot?.let { "${it.title}顺序（自动回退）" } ?: "模型调用顺序（自动回退）"
-    SettingGroup(listHeader) {
-        if (ordered.isEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("还没有配置任何模型", style = MochiTheme.textStyles.body, color = c.onSurface)
-                Text("添加自己的 OpenAI 兼容 API（如视觉大模型），即可使用截屏识图和对话记账。", fontSize = 13.sp, lineHeight = 19.sp, color = c.onSurfaceVariant)
+    val origoModel = ordered.firstOrNull { it.isOrigo }?.model ?: "auto"
+
+    @Composable
+    fun row(provider: AIProvider) {
+        val on = settings.isEnabled(provider.id, slot, model.origoUser)
+        if (provider.isOrigo) {
+            val name = if (origoModel == "auto") "自动选择" else origoStatus?.models?.firstOrNull { it.id == origoModel }?.label ?: origoModel
+            val status = origoStatus
+            val spent = on && status != null && !status.hasQuota
+            val note = when {
+                !on -> "已停用"
+                status == null -> if (loadingOrigo) "正在查询额度…" else if (origoError == null) name else "$name · 没查到额度"
+                status.hasQuota -> "$name · 剩余 ${status.pointsText} 积分"
+                else -> settings.spentNote(slot, model.origoUser)
             }
+            ModelRow(provider.displayName, note, SparkIcon, accent = on, dimmed = !on, noteColor = if (spent) t.warnInk else c.onSurfaceVariant, enabled = usable) { saveError = null; showingOrigo = true }
         } else {
+            ModelRow(provider.displayName, provider.note(on || (slot == AISlot.VISION && !provider.supportsVision)), dimmed = !on, enabled = usable) { saveError = null; editing = provider }
+        }
+    }
+
+    if (sorting) {
+        SettingGroup("使用顺序", action = { ActionText({ sortMode = false }) { Text("排好了", fontWeight = FontWeight.SemiBold) } }) {
             ordered.forEachIndexed { index, provider ->
-                val enabled = settings.isEnabled(provider.id, activeSlot, model.origoUser)
-                val visionBlocked = activeSlot == AISlot.VISION && !provider.supportsVision
-                val feedback = testFeedback[provider.id]
-                val testing = provider.id in testingIds
-
-                Column(
-                    Modifier
-                        .settingDivider(icon = false)
-                        .fillMaxWidth()
-                        .clickable(enabled = !provider.isOrigo && !settings.unavailable) { editingProvider = provider }
-                        .padding(horizontal = MochiListDefaults.RowPadding, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    Modifier.settingDivider(icon = false).fillMaxWidth().heightIn(min = MochiListDefaults.RowMinHeight)
+                        .padding(start = MochiListDefaults.RowPadding, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(if (index == 0 && enabled && !visionBlocked) t.clayText else t.track)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                if (index == 0) "主" else "备$index",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (index == 0 && enabled && !visionBlocked) c.onPrimary else c.onSurfaceVariant
-                            )
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    provider.displayName,
-                                    style = MochiTheme.textStyles.body,
-                                    color = if (enabled && !visionBlocked) c.onSurface else c.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (visionBlocked) {
-                                    Text(
-                                        "仅对话",
-                                        Modifier.clip(CircleShape).background(t.warnSoft).padding(horizontal = 6.dp, vertical = 1.dp),
-                                        fontSize = 11.sp,
-                                        color = t.warnInk
-                                    )
-                                }
-                            }
-                            Text(
-                                provider.detailSubtitle,
-                                fontSize = 13.sp,
-                                color = c.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (feedback != null) {
-                                Text(
-                                    feedback.second,
-                                    fontSize = 12.sp,
-                                    color = if (feedback.first) t.clayText else c.error,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (testing) {
-                            MochiProgressRing(null, Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            MochiSwitch(
-                                checked = enabled && !visionBlocked,
-                                onCheckedChange = { next ->
-                                    val updated = when (activeSlot) {
-                                        AISlot.VISION -> settings.copy(
-                                            visionDisabled = if (next) settings.visionDisabled - provider.id else settings.visionDisabled + provider.id
-                                        )
-                                        AISlot.CHAT -> settings.copy(
-                                            chatDisabled = if (next) settings.chatDisabled - provider.id else settings.chatDisabled + provider.id
-                                        )
-                                        null -> settings.copy(
-                                            providers = settings.providers.map {
-                                                if (it.id == provider.id) it.copy(enabled = next) else it
-                                            }
-                                        )
-                                    }
-                                    persist(updated)
-                                },
-                                enabled = !visionBlocked && !settings.unavailable
-                            )
-                        }
-                    }
-
-                    // 排序与单条操作栏（触控友好、不误触）
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (ordered.size > 1 && index > 0) {
-                            SmallActionChip("上移", UpArrowIcon, enabled = !settings.unavailable) {
-                                persist(moveProvider(settings, activeSlot, model.origoUser, index, index - 1))
-                            }
-                        }
-                        if (ordered.size > 1 && index < ordered.lastIndex) {
-                            SmallActionChip("下移", DownArrowIcon, enabled = !settings.unavailable) {
-                                persist(moveProvider(settings, activeSlot, model.origoUser, index, index + 1))
-                            }
-                        }
-                        SmallActionChip("测试", BoltIcon, enabled = !testing && !settings.unavailable) {
-                            testingIds = testingIds + provider.id
-                            scope.launch {
-                                try {
-                                    val msg = model.testAIProvider(provider)
-                                    testFeedback = testFeedback + (provider.id to (true to msg))
-                                } catch (e: Exception) {
-                                    testFeedback = testFeedback + (provider.id to (false to ((e as? ApiError)?.message ?: e.message ?: "连接失败")))
-                                } finally {
-                                    testingIds = testingIds - provider.id
-                                }
-                            }
-                        }
-                        if (!provider.isOrigo) {
-                            SmallActionChip("编辑", null, enabled = !settings.unavailable) {
-                                editingProvider = provider
-                            }
-                        }
-                    }
+                    Text(provider.displayName, Modifier.weight(1f).padding(vertical = 12.dp), style = MochiTheme.textStyles.body, color = c.onSurface)
+                    MoveButton(UpArrowIcon, "上移${provider.displayName}", index > 0) { persist(moveProvider(settings, slot, model.origoUser, index, index - 1)) }
+                    MoveButton(DownArrowIcon, "下移${provider.displayName}", index < ordered.lastIndex) { persist(moveProvider(settings, slot, model.origoUser, index, index + 1)) }
                 }
             }
         }
+        SettingNote("从上到下依次使用。")
+    } else {
+        SettingGroup("正在使用", action = if (ordered.size > 1 && usable) ({ ActionText({ sortMode = true }) { Text("排序") } }) else null) {
+            if (current != null) row(current)
+            else SettingRow("没有可用的模型", note = "添加或启用一个，才能截屏识图和对话记账。")
+        }
+        // 合并设置时，排在最前的模型可能只会文字，截图其实交给了后面的。
+        if (slot == null && current != null && !current.supportsVision) {
+            val eyes = settings.current(AISlot.VISION, model.origoUser)
+            SettingNote(
+                if (eyes != null) "${current.displayName} 不能识图，截图会交给「${eyes.displayName}」。"
+                else "${current.displayName} 不能识图，截屏记账还需要一个能识图的模型。"
+            )
+        }
 
-        SettingRow("添加自定义模型", Icons.Plus, enabled = !settings.unavailable) { addingCustom = true }
-    }
-    SettingNote("从上到下依次尝试。首位无额度、限流或请求失败时自动回退到下一项。")
+        SettingGroup(if (current == null) "全部模型" else "备用") {
+            ordered.forEach { if (it.id != current?.id) row(it) }
+            ModelRow(if (current == null) "添加模型" else "添加备用模型", null, Icons.Plus, accent = true, chevron = false, color = t.clayText, enabled = usable) { adding = true }
+        }
+        if (current != null) SettingNote(
+            if (settings.runnableProviders(slot ?: AISlot.CHAT, model.origoUser).size > 1) "${current.displayName} 用不了时，自动换备用模型。"
+            else "添加后，${current.displayName} 用不了时会自动换过去。"
+        )
 
-    // 4. 截屏识图行为
-    SettingGroup("识图记账行为") {
-        AiSwitchRow(
-            title = "已付款单笔自动入账",
-            note = "快捷截屏或无障碍识图确认单笔已付款时直接入账并弹卡片，随时点开修改；待支付与退款永不自动入账。",
-            checked = settings.autoRecordQuickCapture,
-            enabled = !settings.unavailable
-        ) { next ->
-            persist(settings.copy(autoRecordQuickCapture = next))
+        SettingGroup("更多") {
+            AiSwitchRow("已付款的单笔自动入账", "待支付和退款仍要你确认", settings.autoRecordQuickCapture, usable) {
+                persist(settings.copy(autoRecordQuickCapture = it))
+            }
+            AiSwitchRow("识图和对话用不同模型", checked = settings.separateModes, enabled = usable) { next ->
+                val norm = settings.normalized(model.origoUser)
+                var updated = norm.copy(separateModes = next)
+                if (next) {
+                    val baseOrder = norm.providers.map { it.id }
+                    // 继承合并模式下被禁用的渠道，避免切换时静默重新开启已关闭模型。
+                    val globallyDisabled = norm.providers.filter { !it.enabled }.mapTo(HashSet()) { it.id }
+                    val mergedModel = norm.providers.firstOrNull { it.isOrigo }?.model ?: "auto"
+                    updated = updated.copy(
+                        visionOrder = norm.visionOrder.ifEmpty { baseOrder },
+                        chatOrder = norm.chatOrder.ifEmpty { baseOrder },
+                        visionDisabled = norm.visionDisabled + globallyDisabled,
+                        chatDisabled = norm.chatDisabled + globallyDisabled,
+                        origoVisionModel = if (norm.origoVisionModel == "auto") mergedModel else norm.origoVisionModel,
+                        origoChatModel = if (norm.origoChatModel == "auto") mergedModel else norm.origoChatModel
+                    )
+                }
+                persist(updated)
+            }
         }
     }
 
-    if (addingCustom) {
-        AIProviderEditorDialog(
-            model = model,
-            provider = null,
-            onDismiss = { addingCustom = false },
-            onSave = { created ->
+    if (showingOrigo) {
+        OrigoModelDialog(
+            slot = slot,
+            status = origoStatus,
+            loading = loadingOrigo,
+            error = saveError ?: origoError,
+            enabled = settings.isEnabled(AIProvider.ORIGO_ID, slot, model.origoUser),
+            selected = origoModel,
+            onDismiss = { showingOrigo = false },
+            onRefresh = { refreshOrigo() },
+            onEnable = { persist(settings.normalized(model.origoUser).settingEnabled(it, AIProvider.ORIGO_ID, slot)) },
+            onSelect = { id ->
                 val norm = settings.normalized(model.origoUser)
-                val updated = norm.copy(
-                    providers = norm.providers + created,
-                    visionOrder = norm.visionOrder + created.id,
-                    chatOrder = norm.chatOrder + created.id,
-                    visionDisabled = if (!created.supportsVision) norm.visionDisabled + created.id else norm.visionDisabled
+                persist(
+                    when (slot) {
+                        AISlot.VISION -> norm.copy(origoVisionModel = id)
+                        AISlot.CHAT -> norm.copy(origoChatModel = id)
+                        null -> norm.copy(providers = norm.providers.map { if (it.isOrigo) it.copy(model = id) else it })
+                    }
                 )
-                persist(updated)
-                addingCustom = false
             }
         )
     }
 
-    editingProvider?.let { item ->
-        AIProviderEditorDialog(
-            model = model,
-            provider = item,
-            onDismiss = { editingProvider = null },
-            onSave = { edited ->
-                val norm = settings.normalized(model.origoUser)
-                val updated = norm.copy(
-                    providers = norm.providers.map { if (it.id == edited.id) edited else it },
-                    visionDisabled = when {
-                        !edited.supportsVision -> norm.visionDisabled + edited.id
-                        !item.supportsVision && edited.supportsVision -> norm.visionDisabled - edited.id
-                        else -> norm.visionDisabled
-                    }
-                )
-                persist(updated)
-                editingProvider = null
-            },
-            onDelete = {
-                val norm = settings.normalized(model.origoUser)
-                val updated = norm.copy(
-                    providers = norm.providers.filterNot { it.id == item.id && !it.isOrigo },
-                    visionOrder = norm.visionOrder.filterNot { it == item.id },
-                    chatOrder = norm.chatOrder.filterNot { it == item.id },
-                    visionDisabled = norm.visionDisabled - item.id,
-                    chatDisabled = norm.chatDisabled - item.id
-                )
-                testFeedback = testFeedback - item.id
-                persist(updated)
-                editingProvider = null
-            }
+    if (adding) {
+        AddModelDialog(onDismiss = { adding = false }) { commit(settings.adding(it, model.origoUser)) }
+    }
+
+    editing?.let { item ->
+        AIProviderDialog(
+            title = item.displayName,
+            start = item,
+            existing = true,
+            slot = slot,
+            initiallyEnabled = settings.isEnabled(item.id, slot, model.origoUser),
+            onBack = { editing = null },
+            onClose = { editing = null },
+            onSave = { edited, enabled -> commit(settings.updating(edited, enabled, slot, model.origoUser)) },
+            onDelete = { commit(settings.removing(item.id, model.origoUser)) }
         )
     }
 
@@ -485,6 +287,8 @@ fun AISettingsContent(model: MoneyModel, onChanged: (() -> Unit)? = null) {
         }
     }
 }
+
+private val OrigoAIStatus.pointsText: String get() = String.format("%.2f", availablePoints)
 
 /** 从对话页顶部弹出的模型设置窗口。 */
 @Composable
@@ -534,25 +338,54 @@ private fun moveProvider(settings: AIModelSettings, slot: AISlot?, origoUser: Bo
     }
 }
 
+private val BadgeSize = 34.dp
+private val BadgeGap = 12.dp
+
+/** 模型列表的一行：圆形标记、名称和一句说明。没有图标时标记用名称首字。 */
 @Composable
-private fun SmallActionChip(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+private fun ModelRow(
+    title: String,
+    note: String?,
+    icon: ImageVector? = null,
+    accent: Boolean = false,
+    dimmed: Boolean = false,
+    chevron: Boolean = true,
+    tag: String? = null,
+    color: Color = Color.Unspecified,
+    noteColor: Color = Color.Unspecified,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
+    val t = LocalTones.current
+    val ink = if (accent) t.clayText else c.onSurfaceVariant
     Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(c.surfaceContainerHighest)
+        Modifier.mochiListDivider(MochiListDefaults.RowPadding + BadgeSize + BadgeGap).fillMaxWidth()
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .heightIn(min = MochiListDefaults.RowMinHeight)
+            .padding(horizontal = MochiListDefaults.RowPadding, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(14.dp), tint = c.onSurfaceVariant)
-        Text(label, fontSize = 12.sp, color = c.onSurfaceVariant, fontWeight = FontWeight.Medium)
+        Box(Modifier.size(BadgeSize).clip(CircleShape).background(if (accent) t.mark.copy(alpha = .15f) else t.track), Alignment.Center) {
+            if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = ink)
+            else Text(title.take(1).uppercase(), Modifier.clearAndSetSemantics {}, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ink)
+        }
+        Column(Modifier.weight(1f).padding(start = BadgeGap), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f, fill = false), style = MochiTheme.textStyles.body, color = color.takeOrElse { if (dimmed) c.onSurfaceVariant else c.onSurface }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (tag != null) Text(tag, Modifier.clip(CircleShape).background(t.mark.copy(alpha = .15f)).padding(horizontal = 7.dp, vertical = 1.dp), fontSize = 12.sp, color = t.clayText)
+            }
+            if (note != null) Text(note, fontSize = 14.sp, lineHeight = 20.sp, color = noteColor.takeOrElse { c.onSurfaceVariant })
+        }
+        if (chevron) Icon(Icons.Right, null, Modifier.padding(start = 8.dp).size(18.dp), tint = c.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun MoveButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick), Alignment.Center) {
+        Icon(icon, label, Modifier.size(20.dp), tint = if (enabled) c.onSurface else c.outlineVariant)
     }
 }
 
@@ -583,70 +416,18 @@ internal fun AiSwitchRow(
     }
 }
 
-// MARK: 新增 / 编辑自定义 OpenAI 兼容模型弹窗
+// MARK: 模型弹窗
 
+/** 模型设置里的弹窗外壳：返回或关闭、标题、右侧操作，下面是可滚动内容。含 Key，禁止截屏。 */
 @Composable
-private fun AIProviderEditorDialog(
-    model: MoneyModel,
-    provider: AIProvider?,
+private fun ModelDialog(
+    title: String,
     onDismiss: () -> Unit,
-    onSave: (AIProvider) -> Unit,
-    onDelete: (() -> Unit)? = null
+    leading: ImageVector = Icons.Close,
+    leadingLabel: String = "关闭",
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    val focus = LocalFocusManager.current
-    val c = MaterialTheme.colorScheme
-    val t = LocalTones.current
-
-    var name by remember { mutableStateOf(provider?.name.orEmpty()) }
-    var base by remember { mutableStateOf(provider?.base?.ifEmpty { "https://" } ?: "https://") }
-    var key by remember { mutableStateOf(provider?.key.orEmpty()) }
-    var modelId by remember { mutableStateOf(provider?.model.orEmpty()) }
-    var supportsVision by remember { mutableStateOf(provider?.supportsVision ?: true) }
-    var tried by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var fetchingModels by remember { mutableStateOf(false) }
-    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var modelMenuOpen by remember { mutableStateOf(false) }
-    var testing by remember { mutableStateOf(false) }
-    var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var confirmingDelete by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val keyFocus = remember { FocusRequester() }
-
-    fun apply(preset: AIPreset) {
-        // 旧地址的测试结果不能显示在新地址下。
-        if (testing || fetchingModels) return
-        if (!preset.keepsKey(base)) key = ""
-        name = preset.name
-        base = preset.base
-        modelId = preset.model
-        supportsVision = true
-        fetchedModels = emptyList()
-        testStatus = null
-        error = null
-        tried = false
-        keyFocus.requestFocus()
-    }
-
-    fun draft() = AIProvider(
-        id = provider?.id ?: UUID.randomUUID().toString().lowercase(),
-        kind = AIProviderKind.CUSTOM,
-        name = name.trim(),
-        base = ServiceURL.clean(base),
-        model = modelId.trim(),
-        key = key.trim(),
-        supportsVision = supportsVision,
-        enabled = provider?.enabled ?: true
-    )
-
-    fun keyReusedError(): String? {
-        val prev = provider ?: return null
-        return if (prev.key.isNotEmpty() && ServiceURL.clean(prev.base) != ServiceURL.clean(base) && prev.key == key.trim()) {
-            "更换地址后请改用对应服务的 Key"
-        } else null
-    }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)
@@ -654,215 +435,300 @@ private fun AIProviderEditorDialog(
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 20.dp),
             shape = MochiRoundedRectangle(28.dp),
-            color = c.background
+            color = MaterialTheme.colorScheme.background
         ) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    if (provider == null) "添加自定义模型" else "编辑模型",
-                    Modifier.semantics { heading() },
-                    style = Serif.copy(fontSize = 24.sp)
-                )
-
-                error?.let { Notice(it, error = true) }
-
-                if (provider == null) {
-                    val preset = AIPreset.DeepSeek
-                    val chosen = preset.matches(base, modelId)
-                    SettingGroup("推荐") {
-                        SettingRow(
-                            preset.name,
-                            note = if (chosen) "地址和模型已填好，粘贴 Key 就能用" else "识图和对话都能用，只需填 Key",
-                            value = if (chosen) "已选用" else "选用",
-                            trailing = if (chosen) Icons.Check else null,
-                            hint = "填入 DeepSeek 的地址和模型"
-                        ) { apply(preset) }
-                        SettingRow("去 DeepSeek 开放平台创建 Key", trailing = OutsideIcon, hint = "打开浏览器") {
-                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preset.keyPage))) }
-                            catch (e: ActivityNotFoundException) { error = "没有可用的浏览器" }
-                        }
-                    }
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ActionIcon(onDismiss) { Icon(leading, leadingLabel, Modifier.size(20.dp)) }
                     Text(
-                        "费用由 DeepSeek 收取。识图和对话的内容会从手机直接发给 DeepSeek。",
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = c.onSurfaceVariant
+                        title,
+                        Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    action?.invoke()
                 }
-
-                Input(
-                    label = "备注名称（选填，如主力视觉）",
-                    value = name,
-                    change = { name = it },
-                    error = null,
-                    enabled = true,
-                    action = ImeAction.Next,
-                    done = { focus.moveFocus(FocusDirection.Down) }
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = content
                 )
-                PlainInput(
-                    label = "API 根地址",
-                    value = base,
-                    change = { base = it; error = null },
-                    error = ServiceURL.baseError(base).takeIf { tried },
-                    enabled = true,
-                    keyboard = KeyboardType.Uri,
-                    action = ImeAction.Next,
-                    done = { focus.moveFocus(FocusDirection.Down) }
-                )
-                Text(
-                    if (model.origoUser) "例如 https://api.openai.com/v1 或 https://platform.origo.xin/v1" else "例如 https://api.openai.com/v1",
-                    fontSize = 12.sp,
-                    color = c.onSurfaceVariant
-                )
-                Input(
-                    label = "API Key",
-                    value = key,
-                    change = { key = it; error = null },
-                    error = "请填写 Key".takeIf { tried && key.isBlank() },
-                    enabled = true,
-                    action = ImeAction.Next,
-                    done = { focus.moveFocus(FocusDirection.Down) },
-                    secret = true,
-                    requester = keyFocus,
-                    help = "仅通过 AndroidKeyStore 加密保存在本机，绝不上传给记元服务器"
-                )
-                PlainInput(
-                    label = "模型 ID",
-                    value = modelId,
-                    change = { modelId = it; error = null },
-                    error = "请填写模型名".takeIf { tried && modelId.isBlank() },
-                    enabled = true,
-                    keyboard = KeyboardType.Ascii,
-                    action = ImeAction.Done,
-                    done = { focus.clearFocus() }
-                )
-                Text(
-                    "如 deepseek-flash / gemini-2.5-flash / gpt-4o-mini",
-                    fontSize = 12.sp,
-                    color = c.onSurfaceVariant
-                )
+            }
+        }
+    }
+}
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        SecondaryButton(
-                            text = if (fetchingModels) "拉取中…" else "拉取模型列表",
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !fetchingModels
-                        ) {
-                            focus.clearFocus()
-                            error = null
-                            ServiceURL.baseError(base)?.let { error = it; return@SecondaryButton }
-                            if (key.isBlank()) { error = "请先填写 API Key 再拉取模型列表"; return@SecondaryButton }
-                            keyReusedError()?.let { error = it; return@SecondaryButton }
-                            fetchingModels = true
-                            scope.launch {
-                                try {
-                                    val list = ServiceURL.fetchModels(base, key)
-                                    fetchedModels = list
-                                    if (modelId.isBlank() && list.isNotEmpty()) modelId = list.first()
-                                    modelMenuOpen = true
-                                } catch (e: Exception) {
-                                    error = (e as? ApiError)?.message ?: "拉取模型列表失败，请手动输入模型 ID"
-                                } finally {
-                                    fetchingModels = false
-                                }
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = modelMenuOpen && fetchedModels.isNotEmpty(),
-                            onDismissRequest = { modelMenuOpen = false },
-                            shape = RoundedCornerShape(18.dp),
-                            containerColor = c.surfaceContainerLow
-                        ) {
-                            fetchedModels.forEach { id ->
-                                DropdownMenuItem(
-                                    text = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    onClick = { modelId = id; modelMenuOpen = false }
-                                )
-                            }
-                        }
-                    }
+@Composable
+private fun OrigoModelDialog(
+    slot: AISlot?,
+    status: OrigoAIStatus?,
+    loading: Boolean,
+    error: String?,
+    enabled: Boolean,
+    selected: String,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onEnable: (Boolean) -> Unit,
+    onSelect: (String) -> Unit
+) {
+    // 合并设置时截图也走这里，只列能识图的。
+    val models = status?.models.orEmpty().filter { slot == AISlot.CHAT || it.vision }
+    ModelDialog("元知 AI", onDismiss) {
+        error?.let { Notice(it, error = true) }
+        SettingGroup {
+            SettingRow("剩余积分", value = status?.pointsText, trailing = SyncIcon, enabled = !loading, loading = loading, hint = "刷新剩余积分", onClick = onRefresh)
+            AiSwitchRow(slot?.toggleTitle ?: "启用", checked = enabled, onToggle = onEnable)
+        }
+        SettingGroup("使用的模型") {
+            @Composable
+            fun choice(title: String, id: String, value: String? = null) =
+                SettingRow(title, value = value, trailing = if (selected == id) Icons.Check else null, hint = if (selected == id) "已选中" else "选用") { onSelect(id) }
+            choice("自动选择", "auto", "推荐")
+            models.forEach { choice(it.label, it.id) }
+            if (selected != "auto" && models.none { it.id == selected }) choice(selected, selected)
+        }
+    }
+}
 
-                    SecondaryButton(
-                        text = if (testing) "测试中…" else "测试连接",
-                        modifier = Modifier.weight(1f),
-                        enabled = !testing
-                    ) {
-                        tried = true
-                        focus.clearFocus()
-                        error = null
-                        testStatus = null
-                        val item = draft()
-                        item.validationError?.let { error = it; return@SecondaryButton }
-                        keyReusedError()?.let { error = it; return@SecondaryButton }
-                        testing = true
-                        scope.launch {
-                            try {
-                                val msg = model.testAIProvider(item)
-                                testStatus = true to msg
-                            } catch (e: Exception) {
-                                testStatus = false to ((e as? ApiError)?.message ?: e.message ?: "连接失败")
-                            } finally {
-                                testing = false
-                            }
-                        }
-                    }
-                }
+private enum class NewModel { DeepSeek, Other }
 
-                testStatus?.let { (ok, msg) ->
-                    Text(msg, fontSize = 13.sp, color = if (ok) t.clayText else c.error)
-                }
+@Composable
+private fun AddModelDialog(onDismiss: () -> Unit, onSave: (AIProvider) -> String?) {
+    var picked by remember { mutableStateOf<NewModel?>(null) }
+    // 两条路各有自己的表单，退回再选会重新开始，填过的 Key 不会带到另一家服务。
+    when (picked) {
+        null -> ModelDialog("添加模型", onDismiss) {
+            SettingGroup {
+                ModelRow("DeepSeek", "识图和对话都能用，只需填 Key", accent = true, tag = "推荐") { picked = NewModel.DeepSeek }
+                ModelRow("其他服务", "自己填地址、Key 和模型", MoreIcon) { picked = NewModel.Other }
+            }
+        }
+        else -> {
+            val preset = AIPreset.DeepSeek.takeIf { picked == NewModel.DeepSeek }
+            val start = remember {
+                AIProvider(
+                    id = UUID.randomUUID().toString().lowercase(),
+                    kind = AIProviderKind.CUSTOM,
+                    name = preset?.name.orEmpty(),
+                    base = preset?.base.orEmpty(),
+                    model = preset?.model.orEmpty(),
+                    key = "",
+                    supportsVision = true,
+                    enabled = true
+                )
+            }
+            AIProviderDialog(
+                title = if (preset != null) "DeepSeek" else "其他服务",
+                start = start,
+                preset = preset,
+                onBack = { picked = null },
+                onClose = onDismiss,
+                onSave = { created, _ -> onSave(created) }
+            )
+        }
+    }
+}
 
-                SettingGroup {
-                    AiSwitchRow(
-                        title = "支持识图（视觉输入）",
-                        note = "关闭后仅用于文字对话，截屏识图时会自动跳过。",
-                        checked = supportsVision
-                    ) { supportsVision = it }
-                }
+private enum class FormBusy { Models, Testing, Saving }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (onDelete != null) {
-                        ActionText({ confirmingDelete = true }) { Text("删除", color = c.error) }
-                    } else {
-                        Box(Modifier.size(1.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ActionText(onDismiss) { Text("取消", color = c.onSurfaceVariant) }
-                        PrimaryButton("保存") {
-                            tried = true
-                            focus.clearFocus()
-                            error = null
-                            val item = draft()
-                            item.validationError?.let { error = it; return@PrimaryButton }
-                            keyReusedError()?.let { error = it; return@PrimaryButton }
-                            onSave(item)
-                        }
-                    }
-                }
+/** 填写一个模型。preset 只问 Key，existing 时多出开关、测试和删除。 */
+@Composable
+private fun AIProviderDialog(
+    title: String,
+    start: AIProvider,
+    onBack: () -> Unit,
+    onClose: () -> Unit,
+    onSave: (AIProvider, Boolean) -> String?,
+    preset: AIPreset? = null,
+    existing: Boolean = false,
+    slot: AISlot? = null,
+    initiallyEnabled: Boolean = true,
+    onDelete: (() -> String?)? = null
+) {
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val context = LocalContext.current
+    val c = MaterialTheme.colorScheme
+    val t = LocalTones.current
+
+    var name by remember { mutableStateOf(start.name) }
+    var base by remember { mutableStateOf(start.base) }
+    var key by remember { mutableStateOf(start.key) }
+    var modelId by remember { mutableStateOf(start.model) }
+    var supportsVision by remember { mutableStateOf(start.supportsVision) }
+    // 不能识图的模型在识图列表里本来就关着，打开识图能力后默认启用。
+    var enabled by remember { mutableStateOf(initiallyEnabled || (slot == AISlot.VISION && !start.supportsVision)) }
+    // 这个 Key 已经交给过哪个地址，换到别家时要拦下。
+    var trusted by remember { mutableStateOf(if (start.key.isEmpty()) null else start.key to ServiceURL.host(start.base)?.lowercase()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var choosing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf<FormBusy?>(null) }
+    var testStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var unreachable by remember { mutableStateOf<String?>(null) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    val idle = busy == null
+
+    fun draft() = start.copy(
+        name = name.trim(),
+        base = ServiceURL.typed(base),
+        model = modelId.trim(),
+        key = key.trim(),
+        supportsVision = supportsVision,
+        enabled = if (existing && slot == null) enabled else start.enabled
+    )
+
+    fun trust(item: AIProvider) { trusted = item.key to ServiceURL.host(item.base)?.lowercase() }
+
+    // 换了服务还留着旧 Key 时拦下，免得把它发给另一家。
+    fun keyReusedError(item: AIProvider): String? =
+        trusted?.takeIf { (key, host) -> key == item.key && host != ServiceURL.host(item.base)?.lowercase() }?.let { "更换地址后请改用对应服务的 Key" }
+
+    // 内容改过，之前的提示和测试结果就不作数了。
+    fun edited() { error = null; testStatus = null }
+
+    fun checked(): AIProvider? {
+        focus.clearFocus()
+        testStatus = null
+        val item = draft()
+        error = item.validationError ?: keyReusedError(item)
+        return item.takeIf { error == null }
+    }
+
+    fun finish(item: AIProvider) {
+        val failed = onSave(item, enabled)
+        if (failed == null) onClose() else error = failed
+    }
+
+    fun run(kind: FormBusy, failed: (String) -> Unit, action: suspend () -> Unit) {
+        busy = kind
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed((e as? ApiError)?.message ?: "连接失败")
+            } finally {
+                busy = null
             }
         }
     }
 
-    if (confirmingDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmingDelete = false },
-            confirmButton = {
-                ActionText({ confirmingDelete = false; onDelete?.invoke() }) {
-                    Text("删除", color = c.error, fontWeight = FontWeight.SemiBold)
+    fun save() {
+        val item = checked() ?: return
+        // 只改名称或开关时不用再连一次。
+        if (existing && start.base == item.base && start.model == item.model && start.key == item.key) return finish(item)
+        run(FormBusy.Saving, { unreachable = it }) {
+            AIEngine.testProvider(item)
+            finish(item)
+        }
+    }
+
+    fun chooseModel() {
+        focus.clearFocus()
+        val item = draft()
+        error = ServiceURL.baseError(item.base) ?: (if (item.key.isEmpty()) "先填 Key，才能读取可选的模型" else null) ?: keyReusedError(item)
+        if (error != null) return
+        run(FormBusy.Models, { error = it }) {
+            models = ServiceURL.fetchModels(item.base, item.key)
+            trust(item)
+            choosing = true
+        }
+    }
+
+    ModelDialog(
+        title,
+        onBack,
+        leading = if (existing) Icons.Close else Icons.Left,
+        leadingLabel = if (existing) "关闭" else "返回",
+        action = { PrimaryButton("保存", if (busy == FormBusy.Saving) Modifier.semantics { contentDescription = "正在测试连接" } else Modifier, enabled = idle, busy = busy == FormBusy.Saving, compact = true) { save() } }
+    ) {
+        error?.let { Notice(it, error = true) }
+
+        if (preset != null) {
+            Input("API Key", key, { key = it; edited() }, null, idle, ImeAction.Done, { focus.clearFocus() }, secret = true)
+            SettingGroup {
+                SettingRow("去 DeepSeek 创建 Key", color = t.clayText, trailing = OutsideIcon, enabled = idle, hint = "打开浏览器") {
+                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(preset.keyPage))) }
+                    catch (e: ActivityNotFoundException) { error = "没有可用的浏览器" }
                 }
-            },
-            dismissButton = { ActionText({ confirmingDelete = false }) { Text("取消", color = c.onSurfaceVariant) } },
+            }
+            SettingNote("Key 只加密存在这台手机。费用由 DeepSeek 收取，识图和对话内容会直接发给 DeepSeek。")
+        } else {
+            val next = { focus.moveFocus(FocusDirection.Down); Unit }
+            PlainInput("地址，如 https://api.openai.com/v1", base, { base = it; edited() }, null, idle, KeyboardType.Uri, ImeAction.Next, done = next)
+            Input("Key", key, { key = it; edited() }, null, idle, ImeAction.Next, next, secret = true)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) {
+                    PlainInput("模型", modelId, { modelId = it; edited() }, null, idle, KeyboardType.Ascii, ImeAction.Next, done = next)
+                }
+                SecondaryButton(
+                    if (busy == FormBusy.Models) "读取中" else "选择",
+                    Modifier.semantics { contentDescription = if (busy == FormBusy.Models) "正在读取模型" else "选择模型" },
+                    enabled = idle
+                ) { chooseModel() }
+            }
+            Input("名称（可不填）", name, { name = it }, null, idle, ImeAction.Done, { focus.clearFocus() })
+            SettingNote("需兼容 OpenAI 接口。Key 只加密存在这台手机。")
+            SettingGroup {
+                AiSwitchRow("能识别图片", "关闭后只用于文字对话", supportsVision, idle) {
+                    supportsVision = it
+                }
+                if (existing) AiSwitchRow(slot?.toggleTitle ?: "启用", checked = enabled && (slot != AISlot.VISION || supportsVision), enabled = idle && (slot != AISlot.VISION || supportsVision)) { enabled = it }
+            }
+        }
+
+        if (existing) {
+            SettingGroup {
+                SettingRow("测试连接", color = t.clayText, trailing = null, enabled = idle, loading = busy == FormBusy.Testing) {
+                    checked()?.let { item -> run(FormBusy.Testing, { testStatus = false to it }) { testStatus = true to AIEngine.testProvider(item); trust(item) } }
+                }
+                if (onDelete != null) SettingRow("删除这个模型", color = c.error, trailing = null, enabled = idle) { confirmingDelete = true }
+            }
+            testStatus?.let { (ok, text) -> Text(text, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, lineHeight = 19.sp, color = if (ok) t.clayText else c.error) }
+        }
+    }
+
+    if (choosing) ModelChooser(models, modelId.trim(), { choosing = false }) { modelId = it; edited(); choosing = false }
+
+    unreachable?.let { reason ->
+        AlertDialog(
+            onDismissRequest = { unreachable = null },
+            confirmButton = { ActionText({ unreachable = null; finish(draft()) }) { Text("仍然保存") } },
+            dismissButton = { ActionText({ unreachable = null }) { Text("返回修改", fontWeight = FontWeight.SemiBold) } },
             shape = CardShape,
             containerColor = c.surfaceContainerLow,
-            title = { Text("删除“${draft().displayName}”？") },
-            text = { Text("删除后将从优先级列表移除该自定义模型和 Key。") }
+            title = { Text("没有连上") },
+            text = { Text(reason) }
         )
+    }
+
+    if (confirmingDelete) {
+        Confirm("删除“${start.displayName}”？", "保存的 Key 会一起删除。", "删除", "取消", { confirmingDelete = false }) {
+            val failed = onDelete?.invoke()
+            if (failed == null) onClose() else error = failed
+        }
+    }
+}
+
+private const val CHOICE_LIMIT = 80
+
+/** 从服务返回的模型里挑一个。有的服务有几百个，只先列一部分，其余靠搜索。 */
+@Composable
+private fun ModelChooser(models: List<String>, selected: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    var query by remember { mutableStateOf("") }
+    val found = remember(models, query) { models.filter { query.trim().lowercase() in it.lowercase() } }
+    ModelDialog("选择模型", onDismiss, leading = Icons.Left, leadingLabel = "返回") {
+        if (models.size > 8) PlainInput("搜索模型", query, { query = it }, null, true, KeyboardType.Ascii, ImeAction.Done) { focus.clearFocus() }
+        if (found.isEmpty()) SettingNote("没有找到，可以返回后手动填写。")
+        else SettingGroup {
+            found.take(CHOICE_LIMIT).forEach { id ->
+                SettingRow(id, trailing = if (id == selected) Icons.Check else null, hint = if (id == selected) "已选中" else "选用") { onPick(id) }
+            }
+        }
+        if (found.size > CHOICE_LIMIT) SettingNote("还有 ${found.size - CHOICE_LIMIT} 个，输入名称查找。")
     }
 }

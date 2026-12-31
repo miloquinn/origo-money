@@ -57,9 +57,15 @@ object ServiceURL {
         return if (u.port >= 0) "$h:${u.port}" else h
     }
 
+    /** 手动输入的地址常漏写开头，补上 https:// 再校验和保存。 */
+    fun typed(value: String): String {
+        val text = clean(value)
+        return if (text.isEmpty() || "://" in text) text else "https://$text"
+    }
+
     fun baseError(value: String): String? {
         val text = clean(value)
-        if (text.isEmpty()) return "请填写 API 根地址"
+        if (text.isEmpty()) return "请填写地址"
         val u = runCatching { URI(text) }.getOrNull()
         if (u == null || !u.scheme.equals("https", ignoreCase = true) || host(text) == null) {
             return "请填写以 https:// 开头的完整地址"
@@ -68,7 +74,7 @@ object ServiceURL {
             return "地址里不能带账号、参数或 #"
         }
         if (u.path.orEmpty().endsWith("/chat/completions")) {
-            return "只填根地址，去掉末尾的 /chat/completions"
+            return "地址末尾不要带 /chat/completions"
         }
         return null
     }
@@ -176,9 +182,10 @@ data class OrigoAIStatus(
     val models: List<OrigoAIModel>
 )
 
-enum class AISlot(val title: String, val subtitle: String) {
-    VISION("识图模型", "用于快捷截屏、无障碍识图与对话传图，自动跳过不支持视觉的模型。"),
-    CHAT("对话模型", "用于文字记账、追问改稿、通知解析与账本对话。")
+/** toggleTitle 是单个模型在这一用途下的开关名称。 */
+enum class AISlot(val title: String, val toggleTitle: String) {
+    VISION("识图模型", "用于识图"),
+    CHAT("对话模型", "用于对话")
 }
 
 enum class AIProviderKind(val wire: String) {
@@ -194,12 +201,6 @@ enum class AIProviderKind(val wire: String) {
 data class AIPreset(val name: String, val base: String, val model: String, val keyPage: String) {
     fun matches(base: String, model: String): Boolean =
         ServiceURL.host(base)?.lowercase() == ServiceURL.host(this.base) && model.trim().lowercase() == this.model
-
-    /** 选用预设时，已填的 Key 能否保留。地址还没填或本来就是这家才行，否则别家的 Key 会发给新服务。 */
-    fun keepsKey(base: String): Boolean {
-        val typed = base.trim().lowercase()
-        return typed.isEmpty() || typed == "https://" || ServiceURL.host(typed) == ServiceURL.host(this.base)
-    }
 
     companion object {
         val DeepSeek = AIPreset(
@@ -242,23 +243,20 @@ data class AIProvider(
             return m.ifEmpty { "自定义模型" }
         }
 
-    val detailSubtitle: String
-        get() {
-            if (isOrigo) {
-                val m = model.trim()
-                return if (m.isEmpty() || m == "auto") "官方额度 · 自动选择模型" else "官方额度 · $m"
-            }
-            val h = ServiceURL.host(base) ?: "未填地址"
-            val m = model.trim().ifEmpty { "未填模型" }
-            val cap = if (supportsVision) "识图/对话" else "仅对话"
-            return "$h · $m · $cap"
-        }
+    /** 列表里名称下方的一句说明，只写名称里看不出来的信息。 */
+    fun note(enabled: Boolean): String {
+        if (validationError != null) return "没填完整，暂时用不了"
+        val parts = mutableListOf(if (name.isNotBlank() && !AIPreset.DeepSeek.matches(base, model)) model.trim() else "自己的 Key")
+        if (!supportsVision) parts += "仅对话"
+        if (!enabled) parts += "已停用"
+        return parts.joinToString(" · ")
+    }
 
     val validationError: String?
         get() {
             if (isOrigo) return null
             ServiceURL.baseError(base)?.let { return it }
-            if (model.trim().isEmpty()) return "请填写模型名"
+            if (model.trim().isEmpty()) return "请填写模型"
             if (key.trim().isEmpty()) return "请填写 Key"
             return null
         }
@@ -376,6 +374,59 @@ data class AIModelSettings(
             if (slot == AISlot.VISION && !provider.supportsVision) return@filter false
             provider.validationError == null
         }
+    }
+
+    /** 现在排在最前、能直接用的模型。合并设置时以对话为准，能不能识图由页面另行提示。 */
+    fun current(slot: AISlot?, origoUser: Boolean): AIProvider? = runnableProviders(slot ?: AISlot.CHAT, origoUser).firstOrNull()
+
+    /** 元知 AI 积分用完时的一句说明，写清接下来由谁接手。 */
+    fun spentNote(slot: AISlot?, origoUser: Boolean): String {
+        val spent = "积分已用完"
+        if (current(slot, origoUser)?.isOrigo != true) return spent
+        fun next(slot: AISlot) = runnableProviders(slot, origoUser).firstOrNull { !it.isOrigo }?.displayName
+        if (slot != null) return next(slot)?.let { "$spent，会改用「$it」" } ?: spent
+        // 合并设置时，接手对话的模型不一定能识图。
+        val chat = next(AISlot.CHAT) ?: return spent
+        val vision = next(AISlot.VISION) ?: return "$spent，对话会改用「$chat」，截图暂时没有模型可用"
+        return if (chat == vision) "$spent，会改用「$chat」" else "$spent，对话会改用「$chat」，截图会改用「$vision」"
+    }
+
+    // 以下改动都返回新的一份，保存由调用方负责。规则改动时同步 iOS 的 AIModelSettings。
+
+    fun adding(provider: AIProvider, origoUser: Boolean): AIModelSettings {
+        val norm = normalized(origoUser)
+        return norm.copy(
+            providers = norm.providers + provider,
+            visionOrder = norm.visionOrder + provider.id,
+            chatOrder = norm.chatOrder + provider.id,
+            visionDisabled = if (provider.supportsVision) norm.visionDisabled else norm.visionDisabled + provider.id
+        )
+    }
+
+    fun updating(provider: AIProvider, enabled: Boolean, slot: AISlot?, origoUser: Boolean): AIModelSettings {
+        val norm = normalized(origoUser)
+        val old = norm.providers.firstOrNull { it.id == provider.id } ?: return norm
+        val next = norm.copy(
+            providers = norm.providers.map { if (it.id == provider.id) provider else it },
+            visionDisabled = when {
+                !provider.supportsVision -> norm.visionDisabled + provider.id
+                !old.supportsVision -> norm.visionDisabled - provider.id
+                else -> norm.visionDisabled
+            }
+        )
+        if (slot == AISlot.VISION && !provider.supportsVision) return next
+        return next.settingEnabled(enabled, provider.id, slot)
+    }
+
+    fun removing(id: String, origoUser: Boolean): AIModelSettings {
+        val norm = normalized(origoUser)
+        return norm.copy(providers = norm.providers.filterNot { it.id == id && !it.isOrigo }).normalized(origoUser)
+    }
+
+    fun settingEnabled(enabled: Boolean, id: String, slot: AISlot?): AIModelSettings = when (slot) {
+        AISlot.VISION -> copy(visionDisabled = if (enabled) visionDisabled - id else visionDisabled + id)
+        AISlot.CHAT -> copy(chatDisabled = if (enabled) chatDisabled - id else chatDisabled + id)
+        null -> copy(providers = providers.map { if (it.id == id) it.copy(enabled = enabled) else it })
     }
 
     fun summaryLabel(slot: AISlot, origoUser: Boolean): String {
@@ -844,18 +895,8 @@ object AISettingsStore {
 object AIEngine {
     private fun nowBeijing(): String = Day.text(Day.now()).take(16).replace('T', ' ')
 
-    suspend fun testProvider(provider: AIProvider, api: Api, origoUser: Boolean): String {
+    suspend fun testProvider(provider: AIProvider): String {
         val start = System.currentTimeMillis()
-        if (provider.isOrigo) {
-            if (!origoUser) throw ApiError(null, "仅官方服务器元知账号可用")
-            val info = api.origoAIStatus()
-            val sec = String.format("%.1fs", (System.currentTimeMillis() - start) / 1000.0)
-            return if (info.hasQuota) {
-                "连接正常 · 剩余 ${String.format("%.2f", info.availablePoints)} 积分（$sec）"
-            } else {
-                "已连通但积分不足（0 积分），将自动回退到下方模型"
-            }
-        }
         provider.validationError?.let { throw ApiError(null, it) }
         val base = serverRoot(provider.base, model = true)
         val body = provider.chatBody(JSONArray().put(JSONObject().put("role", "user").put("content", "回复OK")), maxTokens = 64)
@@ -1048,9 +1089,6 @@ fun MoneyModel.saveAISettings(settings: AIModelSettings) {
     AISettingsStore.save(getApplication<Application>(), serverAddress, uid, origoUser, settings)
     aiSettingsVersion++
 }
-
-suspend fun MoneyModel.testAIProvider(provider: AIProvider): String =
-    AIEngine.testProvider(provider, api, origoUser)
 
 suspend fun MoneyModel.recognizeScreenshotWithAI(
     jpeg: ByteArray,

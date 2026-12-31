@@ -248,12 +248,15 @@ private fun settingColors(color: Color = Color.Unspecified): MochiListColors {
         accent = color.takeOrElse { c.onSurfaceVariant }, destructive = c.error, chevron = c.onSurfaceVariant)
 }
 
-/** 一组设置行，行间自动画分隔线。组名写在底板外面。 */
+/** 一组设置行，行间自动画分隔线。组名写在底板外面，action 与组名同行靠右。 */
 @Composable
-internal fun SettingGroup(title: String? = null, content: @Composable () -> Unit) {
+internal fun SettingGroup(title: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     val c = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
-        if (title != null) Text(title, Modifier.padding(start = 16.dp, bottom = 8.dp).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.onSurfaceVariant)
+        if (title != null) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, bottom = if (action == null) 8.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.onSurfaceVariant)
+            action?.invoke()
+        }
         MochiListCard(Modifier.border(0.8.dp, c.outlineVariant, MochiRoundedRectangle(MochiListDefaults.SectionCorner)), colors = settingColors(), content = content)
     }
 }
