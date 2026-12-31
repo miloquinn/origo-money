@@ -282,11 +282,16 @@ fun AutoBookkeepingSettings(model: MoneyModel, openGuide: () -> Unit) {
 /** 在应用内显示示例确认卡片，不依赖无障碍服务。 */
 @Composable
 internal fun PreviewCardDialog(model: MoneyModel, close: () -> Unit) {
-    val state = remember {
-        VisionOverlayState(
-            initialMode = OverlayMode.Ready(AutoBookkeeping.demoVisionResult(model.origoUser)),
-            preview = true
-        ).apply { visible = true }
+    val state = remember { VisionOverlayState(OverlayMode.Ready(AutoBookkeeping.demoVisionResult(model.origoUser)), preview = true) }
+    val actions = remember(state) {
+        object : VisionCardActions {
+            override fun pickCategory(name: String) { state.category = name }
+            override fun save() {
+                model.toast = "预览已确认，未写入账本"
+                close()
+            }
+            override fun close() = close.invoke()
+        }
     }
     Dialog(
         onDismissRequest = close,
@@ -296,21 +301,7 @@ internal fun PreviewCardDialog(model: MoneyModel, close: () -> Unit) {
             Modifier.fillMaxWidth().clickable(onClick = close).padding(vertical = 24.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            VisionOverlayCard(
-                state = state,
-                onCategoryPick = { state.category = it },
-                onSelectDraft = {},
-                onSaveCurrent = {
-                    model.toast = "预览已确认，未写入账本"
-                    close()
-                },
-                onEditDraft = { _, _ -> close() },
-                onKeepDuplicate = close,
-                onCancelDuplicate = close,
-                onRetry = close,
-                onOpenApp = close,
-                onDismiss = close
-            )
+            VisionOverlayCard(state, actions)
         }
     }
 }

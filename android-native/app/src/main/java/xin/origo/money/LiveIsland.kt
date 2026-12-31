@@ -129,7 +129,7 @@ internal object LiveIsland {
         fun content(mode: OverlayMode) = requireNotNull(islandContent(mode)).copy(cancellable = false, editable = false)
         if (!post(app, PREVIEW_ID, content(OverlayMode.Scanning("")), 0L)) return false
         val next = Runnable {
-            val done = content(OverlayMode.AutoRecorded(demo, demo.drafts.first(), null))
+            val done = content(OverlayMode.AutoRecorded(demo.drafts.first(), null))
             post(app, PREVIEW_ID, done.copy(text = "${done.text} · 示例，不入账"), 0L)
         }
         main.postDelayed(next, 2_500L)
@@ -184,7 +184,7 @@ internal object LiveIsland {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
         )
-        // 锁屏时服务会立刻撤下通知，这里再兜一层，不带金额与商户。
+        // 锁屏时服务会立刻撤下通知，解锁后再显示。这里再兜一层，不带金额与商户。
         val public = Notification.Builder(app, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_coin)
             .setContentTitle("记元")

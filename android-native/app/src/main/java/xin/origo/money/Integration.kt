@@ -952,10 +952,13 @@ object AIEngine {
                     if (rawObj != null && rawObj.optNonNullString("status").isNotEmpty()) {
                         return VisionJsonParser.parseVision(raw, companyBook = false, nowText, provider.displayName, fallback)
                     }
-                    // 无显式 status 字段时保守标为 REVIEW / REFUND，禁止静默自动入账。
+                    // 无显式 status 字段时其余保守标为 REVIEW / REFUND。
                     val chat = VisionJsonParser.parseChat(raw, companyBook = false, nowText, provider.displayName, fallback)
+                    // 元知 AI 不回状态。只有一笔支出时先当已付款，入账前还要和通知原文核对。
+                    val only = rawObj?.optJSONArray("drafts")?.length() == 1 && chat.drafts.singleOrNull()?.kind == Kind.Expense.key
                     val status = when {
                         chat.drafts.isEmpty() -> VisionStatus.INVALID
+                        only -> VisionStatus.PAID
                         chat.drafts.any { it.kind == Kind.Refund.key } -> VisionStatus.REFUND
                         else -> VisionStatus.REVIEW
                     }

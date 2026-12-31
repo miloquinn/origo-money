@@ -237,8 +237,8 @@ private val Kind.hint get() = when (this) {
     Kind.Transfer -> "自己账户间转，不算收支"
     Kind.SalesReturn -> "退给客户的钱"
 }
-@Composable private fun CategoryTone.inkColor() = Color(if (LocalTones.current.dark) darkInk else ink)
-@Composable private fun CategoryTone.softColor() = Color(if (LocalTones.current.dark) darkSoft else soft)
+@Composable internal fun CategoryTone.inkColor() = Color(if (LocalTones.current.dark) darkInk else ink)
+@Composable internal fun CategoryTone.softColor() = Color(if (LocalTones.current.dark) darkSoft else soft)
 
 /** 金额卡片跟着分类走，还没选分类时跟着类型。 */
 @Composable

@@ -140,6 +140,10 @@ object PaymentWindowHint {
         else -> PayWindow.Other
     }
 
+    /** 输密码、收银台这类只在付款途中出现的窗口。 */
+    fun isPayingWindow(className: String): Boolean =
+        listOf("PayPwd", "Cashier", "MspContainer").any { className.contains(it, ignoreCase = true) }
+
     fun isLuckyMoneyFlowClass(className: String): Boolean =
         className.contains("LuckyMoney", ignoreCase = true)
 
@@ -237,6 +241,23 @@ object NotificationGate {
     private val PAYMENT_SIGNAL = Regex(
         "微信支付凭证|支付成功|付款成功|已支付|已付款|扣款成功|免密扣款|自动扣款|消费提醒|交易提醒|动账|红包|发出|扣费|零钱|消费|支出|转账|退款|退回|付款|支付"
     )
+
+    private val PAID = Regex("(?:付款|支付|扣款|消费)成功|成功(?:付款|支付|扣款|消费)|已付款|已支付|已成功付|付款金额|(?:消费|支出)(?:人民币)?:?¥?\\s*\\d|有一笔[^\\n]{0,20}支出")
+    private val NOT_PAID = Regex("退款|退回|退还|待付|待支付|失败|未支付|未付款|未成功|即将|将于|预授权|撤销|取消|分期|还款|到账|已收款|收款成功|向你付款|向您付款|可享|立享|满\\d|满¥|收入|转入")
+    /** 余额、优惠这类金额不是付款金额。 */
+    private val SIDE_AMOUNT = Regex("(?:余额|优惠|立减|减免|抵扣|已省|节省|原价|积分|额度)[^\\d¥]{0,6}¥?\\s*\\d[\\d,]*(?:\\.\\d+)?")
+    private val AMOUNT = Regex("¥\\s*(\\d[\\d,]*(?:\\.\\d+)?)|(\\d[\\d,]*(?:\\.\\d+)?)\\s*元")
+
+    /** 通知原文明确写了已经付款。 */
+    fun saysPaid(raw: String): Boolean = normalize(raw).let { PAID.containsMatchIn(it) && !NOT_PAID.containsMatchIn(it) }
+
+    /** 原文写明已付款，且唯一的付款金额就是 [cents]，才可以不经确认直接入账。 */
+    fun confirmsPaid(raw: String, cents: Long): Boolean {
+        if (!saysPaid(raw)) return false
+        val amounts = AMOUNT.findAll(SIDE_AMOUNT.replace(normalize(raw), " "))
+            .map { m -> Money.parse(m.groupValues[1].ifEmpty { m.groupValues[2] }) }.toSet()
+        return amounts == setOf<Long?>(cents)
+    }
 
     fun normalize(raw: String): String = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
 

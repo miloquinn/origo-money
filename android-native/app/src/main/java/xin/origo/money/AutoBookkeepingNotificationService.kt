@@ -86,6 +86,11 @@ class AutoBookkeepingNotificationService : NotificationListenerService() {
         if (isDuplicateNotification("${sbn.key}|$normTitle|$normBody")) return
 
         val sourceLabel = app?.label?.plus("通知") ?: "动账短信"
+        // 无障碍在运行时和截图排同一条队，锁屏也继续，并能互相认出是同一笔。
+        AutoBookkeeping.activeService?.let {
+            it.enqueueNotice(PayNotice(pkg, app, sourceLabel, normTitle, normBody))
+            return
+        }
         val epoch = AutoBookkeeping.sessionEpoch
         scope.launch {
             val ctx = AutoBookkeeping.backgroundAiContext(this@AutoBookkeepingNotificationService, epoch) ?: return@launch
@@ -105,7 +110,6 @@ class AutoBookkeepingNotificationService : NotificationListenerService() {
             AutoBookkeeping.presentVisionResultFromNotification(
                 context = this@AutoBookkeepingNotificationService,
                 result = result,
-                autoRecord = ctx.settings.autoRecordQuickCapture,
                 sourceLabel = sourceLabel,
                 epoch = epoch
             )

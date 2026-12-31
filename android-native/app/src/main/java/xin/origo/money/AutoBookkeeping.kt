@@ -122,16 +122,12 @@ data class BackgroundAIContext(
     val origoUser: Boolean
 )
 
-enum class DetectionChannel { SCREEN, NOTIF }
-enum class ExternalOverlayOutcome { SHOWN, COOLDOWN_SKIPPED, UNAVAILABLE }
-
 object AutoBookkeeping {
     const val EXTRA_AUTO_DRAFT = "xin.origo.money.extra.AUTO_DRAFT"
     const val EXTRA_ISLAND_DRAFT = "xin.origo.money.extra.ISLAND_DRAFT"
     const val EXTRA_OPEN_AUTO_SETTINGS = "xin.origo.money.extra.OPEN_AUTO_SETTINGS"
     private const val OVERLAY_DRAFT_TTL_MS = 120_000L
     private const val NOTIF_DRAFT_TTL_MS = 15 * 60_000L
-    private const val CROSS_CHANNEL_DEDUP_MS = 90_000L
     private const val NOTIF_CHANNEL_ID = "auto_bookkeeping"
     private const val NOTIF_ID = 4201
 
@@ -184,10 +180,6 @@ object AutoBookkeeping {
     @Volatile
     var categoryIconsProvider: (() -> Map<String, String>)? = null
 
-    private data class DetectionRecord(val source: DetectionChannel, val expiresAt: Long)
-
-    private val recentDetections = LinkedHashMap<String, DetectionRecord>()
-
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }
@@ -198,25 +190,6 @@ object AutoBookkeeping {
 
     internal fun setNotificationRunning(running: Boolean) {
         onMain { notificationRunning = running }
-    }
-
-    @Synchronized
-    fun isRecentlyDetectedByOther(source: DetectionChannel, kind: Kind, cents: Long): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        recentDetections.entries.removeAll { it.value.expiresAt <= now }
-        val hit = recentDetections["${kind.key}:$cents"] ?: return false
-        return hit.source != source && hit.expiresAt > now
-    }
-
-    @Synchronized
-    fun markDetected(source: DetectionChannel, kind: Kind, cents: Long, durationMs: Long = CROSS_CHANNEL_DEDUP_MS) {
-        val now = SystemClock.elapsedRealtime()
-        recentDetections.entries.removeAll { it.value.expiresAt <= now }
-        recentDetections["${kind.key}:$cents"] = DetectionRecord(source, now + durationMs)
-        while (recentDetections.size > 40) {
-            val first = recentDetections.entries.firstOrNull() ?: break
-            recentDetections.remove(first.key)
-        }
     }
 
     fun recordDiagnostic(source: String, detail: String) {
@@ -359,48 +332,15 @@ object AutoBookkeeping {
         return true
     }
 
-    fun presentVisionResultFromNotification(
-        context: Context,
-        result: VisionCaptureResult,
-        autoRecord: Boolean,
-        sourceLabel: String,
-        epoch: Long
-    ) {
-        if (!AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context)) return
-        if (epoch != sessionEpoch) return
+    /** 无障碍没在运行时，只能发一条提醒，由用户点开核对。 */
+    fun presentVisionResultFromNotification(context: Context, result: VisionCaptureResult, sourceLabel: String, epoch: Long) {
+        if (!AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context) || epoch != sessionEpoch) return
         val primary = result.drafts.firstOrNull() ?: return
         val cents = Money.parse(primary.amount) ?: return
         val kind = if (primary.kind == "receivable") Kind.Transfer else Kind.of(primary.kind)
-        if (isRecentlyDetectedByOther(DetectionChannel.NOTIF, kind, cents)) {
-            recordDiagnostic(sourceLabel, "已由视觉截屏捕获，跳过重复")
-            return
-        }
         val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-        val service = activeService
-        fun fallbackNotify() {
-            if (epoch != sessionEpoch || !AutoBookkeepingPrefs.isEnabled(context) || !hasSessionHint(context)) return
-            val lockedNow = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-            if (postFallbackNotification(context, primary, kind, cents, lockedNow)) {
-                markDetected(DetectionChannel.NOTIF, kind, cents)
-                recordDiagnostic(sourceLabel, "已发记账提醒通知")
-            } else {
-                recordDiagnostic(sourceLabel, "缺少通知权限，未弹出提醒")
-            }
-        }
-        if (service != null && !locked) {
-            service.presentExternalVision(result, autoRecord, epoch) { outcome ->
-                when (outcome) {
-                    ExternalOverlayOutcome.SHOWN -> {
-                        markDetected(DetectionChannel.NOTIF, kind, cents)
-                        recordDiagnostic(sourceLabel, "通知 AI 已弹出确认卡片")
-                    }
-                    ExternalOverlayOutcome.COOLDOWN_SKIPPED -> Unit
-                    ExternalOverlayOutcome.UNAVAILABLE -> fallbackNotify()
-                }
-            }
-            return
-        }
-        fallbackNotify()
+        val posted = postFallbackNotification(context, primary, kind, cents, locked)
+        recordDiagnostic(sourceLabel, if (posted) "已发记账提醒通知" else "缺少通知权限，未弹出提醒")
     }
 
     private fun postFallbackNotification(
@@ -520,7 +460,6 @@ object AutoBookkeeping {
         islandDraft = null
         merchantCategoryLookup = null
         categoryIconsProvider = null
-        synchronized(this) { recentDetections.clear() }
         onMain { lastDiagnostic = "" }
         runCatching { context.applicationContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
         activeService?.resetSessionState()

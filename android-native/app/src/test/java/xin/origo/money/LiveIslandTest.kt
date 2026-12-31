@@ -13,7 +13,7 @@ class LiveIslandTest {
     private fun result(d: ChatDraft) =
         VisionCaptureResult(status = VisionStatus.PAID, summary = "", drafts = listOf(d), usedModel = "测试")
 
-    private fun recorded(d: ChatDraft) = islandContent(OverlayMode.AutoRecorded(result(d), d, 7L))!!
+    private fun recorded(d: ChatDraft) = islandContent(OverlayMode.AutoRecorded(d, 7L))!!
 
     @Test fun 需要用户处理的状态都交给卡片() {
         val d = draft()

@@ -7,6 +7,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -15,50 +16,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -71,22 +36,27 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import ui.feice.mochi.basic.MochiProgressRing
 
 private const val AUTO_DISMISS_MS = 22_000L
 private const val ACTION_DISMISS_MS = 45_000L
-private const val AUTO_RECORDED_DISMISS_MS = 6_500L
+private const val NOTE_DISMISS_MS = 10_000L
+private const val CARD_RECORDED_DISMISS_MS = 6_500L
 private const val ISLAND_RECORDED_DISMISS_MS = 8_000L
+/** 后面还有别的结果在等时，已记账的那条少停一会儿。 */
+private const val QUEUED_DISMISS_MS = 3_000L
+/** 结果显示过这么久就算看到了，解锁后不再重复显示。 */
+private const val SEEN_MS = 2_500L
 private const val SAVED_TOAST_MS = 1_200L
 private const val DISMISS_COOLDOWN_MS = 120_000L
 private const val SAVED_COOLDOWN_MS = 300_000L
+private const val EXIT_MS = 220L
 
 private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
     private val registry = LifecycleRegistry(this)
@@ -114,8 +84,9 @@ private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelS
 internal sealed interface OverlayMode {
     data class Scanning(val modelName: String) : OverlayMode
     data class Ready(val result: VisionCaptureResult) : OverlayMode
-    data class Saving(val result: VisionCaptureResult) : OverlayMode
-    data class AutoRecorded(val result: VisionCaptureResult, val draft: ChatDraft, val savedEntryId: Long?) : OverlayMode
+    /** [auto] 为 true 时由后台队列保存，界面只显示进度。 */
+    data class Saving(val result: VisionCaptureResult, val auto: Boolean = false) : OverlayMode
+    data class AutoRecorded(val draft: ChatDraft, val savedEntryId: Long?) : OverlayMode
     data class Saved(val message: String) : OverlayMode
     data class DuplicateFound(
         val result: VisionCaptureResult,
@@ -132,24 +103,45 @@ internal sealed interface OverlayMode {
     ) : OverlayMode
 }
 
+/** 只表示后台正在处理，随时可以被别的内容替换。 */
+internal val OverlayMode.isProgress get() = this is OverlayMode.Scanning || (this is OverlayMode.Saving && auto)
+/** 要等用户处理完才能换成别的内容。 */
+internal val OverlayMode.needsUser get() = !isProgress && this !is OverlayMode.AutoRecorded && this !is OverlayMode.Saved
+
+/** 显示的一项内容。[retry] 用于重新识别，[key] 用来和别的来源对上是不是同一笔。 */
 internal class VisionOverlayState(
     initialMode: OverlayMode,
     val preview: Boolean = false,
-    var fingerprint: String? = null,
-    var sessionEpoch: Long = AutoBookkeeping.sessionEpoch
+    val manual: Boolean = false,
+    val source: String = "",
+    val fingerprint: String? = null,
+    val sessionEpoch: Long = AutoBookkeeping.sessionEpoch,
+    val key: PayKey? = null,
+    val onCancel: (() -> Unit)? = null,
+    val retry: (() -> Unit)? = null
 ) {
     var mode by mutableStateOf(initialMode)
-    var visible by mutableStateOf(false)
     var selectedDraftIndex by mutableIntStateOf(0)
     var category by mutableStateOf(
-        (initialMode as? OverlayMode.Ready)?.result?.drafts?.firstOrNull()?.category?.ifBlank { "其他" } ?: "其他"
+        when (initialMode) {
+            is OverlayMode.Ready -> initialMode.result.drafts.firstOrNull()?.category
+            is OverlayMode.DuplicateFound -> initialMode.draft.category
+            is OverlayMode.Failed -> initialMode.retryDraft?.category
+            else -> null
+        }?.ifBlank { null } ?: "其他"
     )
     var savedIds by mutableStateOf<Set<String>>(emptySet())
+    var closed = false
+    var shownAt = 0L
 }
 
+/** 暂时不能显示的原因，全部解除后再接着显示。 */
+internal enum class OverlayHold { Lock, Shot, Paying }
+
 /**
- * 识别与记账过程的显示：不需要用户操作的状态优先放到系统实时动态（流体云），
- * 需要选择或确认、或系统不支持时用底部悬浮卡片（TYPE_ACCESSIBILITY_OVERLAY，无需额外悬浮窗权限）。
+ * 只负责显示，识别和自动入账由服务里的队列完成，窗口收起不影响它们。
+ * 不需要用户操作的状态优先放到系统实时动态（流体云），需要选择或确认、或系统不支持时
+ * 用底部悬浮卡片（TYPE_ACCESSIBILITY_OVERLAY，无需额外悬浮窗权限）。
  */
 internal class AutoBookkeepingOverlay(
     private val service: AccessibilityService,
@@ -157,170 +149,184 @@ internal class AutoBookkeepingOverlay(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val windowManager = service.getSystemService(WindowManager::class.java)
-    private var scope: CoroutineScope? = null
-    private var saveJob: Job? = null
-    private var saveSeq: Long = 0L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var owner: OverlayOwner? = null
     private var view: ComposeView? = null
-    private var state: VisionOverlayState? = null
-    private var onCancelScan: (() -> Unit)? = null
+    private var state by mutableStateOf<VisionOverlayState?>(null)
+    private var visible by mutableStateOf(false)
     private var dismissing = false
     private var onIsland = false
-    /** 当前这笔来自支付通知，随后出现的结果页多半是同一笔。 */
-    private var external = false
+    private val holds = mutableSetOf<OverlayHold>()
+    private val waiting = ArrayDeque<VisionOverlayState>()
     /** 每次开始新的岛内会话递增，旧通知上晚到的点击据此作废。 */
     private var islandToken = 0L
     private var promotionCheck: Runnable? = null
 
     private val dismissTask = Runnable {
-        val cooldown = if (state?.savedIds?.isNotEmpty() == true) SAVED_COOLDOWN_MS else DISMISS_COOLDOWN_MS
-        dismiss(cooldownMs = cooldown)
+        val current = state ?: return@Runnable
+        dismiss(if (current.savedIds.isNotEmpty() || current.mode is OverlayMode.AutoRecorded) SAVED_COOLDOWN_MS else DISMISS_COOLDOWN_MS)
     }
-    private val savedDismissTask = Runnable { dismiss() }
-    private val removeTask = Runnable { removeViewNow() }
+    private val removeTask = Runnable { drop(); pump() }
 
-    val isShowing: Boolean get() = state != null && !dismissing
+    /** 正在显示且没在收起的内容。 */
+    private val live get() = state?.takeIf { !dismissing }
 
-    val isCriticalActive: Boolean
-        get() = state != null && !dismissing && (
-            state?.mode is OverlayMode.Saving ||
-                state?.mode is OverlayMode.DuplicateFound ||
-                // 岛上的结果不挡屏幕，允许下一笔直接接上；通知记的除外，避免结果页再记一次。
-                (state?.mode is OverlayMode.AutoRecorded && (!onIsland || external))
-            )
+    val isShowing: Boolean get() = live != null
 
-    fun showScanning(modelName: String, onCancel: () -> Unit) {
-        onCancelScan = onCancel
-        present(VisionOverlayState(OverlayMode.Scanning(modelName), preview = false))
+    /** 更新后台处理进度。正在显示结果或卡片，或暂时不能显示时不打扰，结果照样会送到。 */
+    fun progress(mode: OverlayMode, onCancel: (() -> Unit)? = null) {
+        if (holds.isNotEmpty() || waiting.isNotEmpty() || live?.mode?.isProgress == false) return
+        show(VisionOverlayState(mode, onCancel = onCancel))
     }
 
     fun updateScanningModel(modelName: String) {
-        val s = state ?: return
-        if (s.mode is OverlayMode.Scanning) s.mode = OverlayMode.Scanning(modelName)
+        val current = live ?: return
+        if (current.mode is OverlayMode.Scanning) current.mode = OverlayMode.Scanning(modelName)
     }
 
-    fun showFailure(message: String, needsLogin: Boolean) {
-        onCancelScan = null
-        attachWindow(VisionOverlayState(OverlayMode.Failed(message, needsLogin = needsLogin)))
-        scheduleAutoDismiss(10_000L)
+    fun endProgress() {
+        if (live?.mode?.isProgress == true) dismiss()
     }
 
-    fun showResult(
-        result: VisionCaptureResult,
-        autoRecord: Boolean,
-        preview: Boolean,
-        manual: Boolean,
-        fingerprint: String? = null,
-        external: Boolean = false
-    ) {
-        onCancelScan = null
-        val next = VisionOverlayState(
-            initialMode = OverlayMode.Ready(result),
-            preview = preview,
-            fingerprint = fingerprint,
-            sessionEpoch = AutoBookkeeping.sessionEpoch
-        )
-        if (!preview && autoRecord && result.status == VisionStatus.PAID && result.drafts.size == 1) {
-            next.mode = OverlayMode.Saving(result)
-            val active = present(next)
-            this.external = external
-            submitDraft(active, result, result.drafts.first(), autoMode = true, confirmation = null)
-        } else {
-            attachWindow(next)
-            scheduleAutoDismiss(if (manual) ACTION_DISMISS_MS else AUTO_DISMISS_MS)
+    /** 送来一个结果。能显示就显示，否则排队，不会丢。 */
+    fun deliver(next: VisionOverlayState) {
+        waiting.addLast(next)
+        val current = live
+        if (current?.mode is OverlayMode.AutoRecorded) scheduleDismiss(QUEUED_DISMISS_MS) else pump()
+    }
+
+    private fun pump() {
+        if (holds.isNotEmpty() || waiting.isEmpty()) return
+        val current = live
+        if (current != null && !current.mode.isProgress) return
+        show(waiting.removeFirst())
+    }
+
+    /** 收起正在显示的内容，没处理完的留着，[resume] 后接着显示。返回岛上是否正显示着。 */
+    fun suspend(hold: OverlayHold): Boolean {
+        val first = holds.isEmpty()
+        holds += hold
+        if (!first) return false
+        val hadIsland = onIsland
+        val current = live
+        drop()
+        if (current == null || current.preview) return hadIsland
+        val mode = current.mode
+        val seen = SystemClock.elapsedRealtime() - current.shownAt >= SEEN_MS
+        val keep = when {
+            mode is OverlayMode.AutoRecorded -> !seen
+            // 不能重试的提示看过一次就够了。
+            mode is OverlayMode.Failed && current.retry == null && mode.retryDraft == null -> !seen
+            mode.needsUser -> true
+            else -> false
         }
+        if (keep) waiting.addFirst(current)
+        return hadIsland
     }
 
-    /** 能上岛就上岛，否则开卡片。 */
-    private fun present(next: VisionOverlayState): VisionOverlayState {
-        val content = islandContent(next.mode)
-        if (view != null || content == null || !LiveIsland.available(service)) return attachWindow(next)
-        if (onIsland) {
-            // 从「识别中」接着变成「记账中」，沿用同一条通知，不先撤再发。
-            saveSeq++
-            saveJob?.cancel()
-            saveJob = null
-            main.removeCallbacks(dismissTask)
-            main.removeCallbacks(savedDismissTask)
-            main.removeCallbacks(removeTask)
-            stopPromotionCheck()
-        } else {
-            removeViewNow()
+    fun resume(hold: OverlayHold) {
+        if (holds.remove(hold)) pump()
+    }
+
+    /** 找到还没处理的同一笔。[take] 为 true 时撤掉它，由新来的结果接手。 */
+    fun findPending(key: PayKey, take: Boolean): PayKey? {
+        fun match(s: VisionOverlayState) = !s.preview && s.key?.near(key) == true && s.key.source != key.source &&
+            (s.mode is OverlayMode.Ready || s.mode is OverlayMode.Failed)
+        val shown = live?.takeIf(::match)
+        val hit = shown ?: waiting.firstOrNull(::match) ?: return null
+        if (take) {
+            hit.closed = true
+            if (hit === shown) drop() else waiting.remove(hit)
         }
-        scope?.cancel()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        return hit.key
+    }
+
+    private fun show(next: VisionOverlayState) {
+        stopTimers()
+        if (dismissing) drop()
+        val fresh = state !== next
         state = next
-        dismissing = false
-        onIsland = true
-        islandToken++
-        if (!LiveIsland.show(service, content, islandToken)) {
-            moveToCard(next)
-            return next
-        }
-        promotionCheck = LiveIsland.checkPromotion(service) {
-            if (state === next && onIsland && !dismissing) {
-                AutoBookkeeping.recordDiagnostic("实时动态", "系统未放行，改用卡片")
-                moveToCard(next)
+        next.shownAt = SystemClock.elapsedRealtime()
+        render(next, fresh)
+        schedule(next)
+    }
+
+    /** 能上岛就上岛，否则开卡片。已经开着卡片时在原处换内容。 */
+    private fun render(next: VisionOverlayState, fresh: Boolean) {
+        val content = if (next.preview) null else islandContent(next.mode)
+        if (view == null && content != null && LiveIsland.available(service)) {
+            val opening = !onIsland
+            onIsland = true
+            if (fresh) islandToken++
+            val mode = next.mode
+            AutoBookkeeping.handoffIslandDraft(
+                if (mode is OverlayMode.AutoRecorded) AutoBookkeeping.draftToAutoDraft(mode.draft, existingEntryId = mode.savedEntryId) else null
+            )
+            if (LiveIsland.show(service, content, islandToken)) {
+                if (opening) promotionCheck = LiveIsland.checkPromotion(service) {
+                    val current = live
+                    if (onIsland && current != null) {
+                        AutoBookkeeping.recordDiagnostic("实时动态", "系统未放行，改用卡片")
+                        leaveIsland()
+                        openWindow()
+                        schedule(current)
+                    }
+                }
+                return
             }
         }
-        return next
-    }
-
-    /** 同一笔的状态变化都走这里：岛上放得下就更新岛，放不下就换成卡片继续。 */
-    private fun changeMode(current: VisionOverlayState, mode: OverlayMode) {
-        current.mode = mode
-        if (!onIsland || state !== current) return
-        val content = islandContent(mode)
-        if (content == null) {
-            moveToCard(current)
-            return
-        }
-        if (mode is OverlayMode.AutoRecorded) {
-            AutoBookkeeping.handoffIslandDraft(
-                AutoBookkeeping.draftToAutoDraft(mode.draft, existingEntryId = mode.savedEntryId)
-            )
-        }
-        if (!LiveIsland.show(service, content, islandToken)) moveToCard(current)
-    }
-
-    /** 只换显示位置，不动正在进行的保存。 */
-    private fun moveToCard(current: VisionOverlayState) {
         leaveIsland()
-        openWindow(current)
+        if (view == null) openWindow()
     }
 
-    private fun stopPromotionCheck() {
-        promotionCheck?.let(LiveIsland::stopCheck)
-        promotionCheck = null
+    private fun schedule(current: VisionOverlayState) {
+        when (val mode = current.mode) {
+            is OverlayMode.Scanning, is OverlayMode.Saving -> stopTimers()
+            is OverlayMode.Ready -> scheduleDismiss(if (current.manual || current.savedIds.isNotEmpty()) ACTION_DISMISS_MS else AUTO_DISMISS_MS)
+            is OverlayMode.AutoRecorded -> scheduleDismiss(
+                if (waiting.isNotEmpty()) QUEUED_DISMISS_MS else if (onIsland) ISLAND_RECORDED_DISMISS_MS else CARD_RECORDED_DISMISS_MS
+            )
+            is OverlayMode.DuplicateFound -> scheduleDismiss(ACTION_DISMISS_MS)
+            is OverlayMode.Failed -> scheduleDismiss(if (current.retry != null || mode.retryDraft != null) ACTION_DISMISS_MS else NOTE_DISMISS_MS)
+            is OverlayMode.Saved -> scheduleDismiss(SAVED_TOAST_MS)
+        }
+    }
+
+    private fun scheduleDismiss(delayMs: Long) {
+        main.removeCallbacks(dismissTask)
+        main.postDelayed(dismissTask, delayMs)
+    }
+
+    private fun stopTimers() {
+        main.removeCallbacks(dismissTask)
+        main.removeCallbacks(removeTask)
+    }
+
+    /** 状态变化。此刻没在显示时只更新内容，等轮到它再显示。 */
+    private fun changeMode(current: VisionOverlayState, mode: OverlayMode) {
+        if (current.closed) return
+        current.mode = mode
+        if (live !== current) return
+        render(current, fresh = false)
+        schedule(current)
     }
 
     private fun leaveIsland() {
-        stopPromotionCheck()
+        promotionCheck?.let(LiveIsland::stopCheck)
+        promotionCheck = null
         if (!onIsland) return
         onIsland = false
         AutoBookkeeping.handoffIslandDraft(null)
         LiveIsland.cancel(service)
     }
 
-    /** 截屏前收起岛上的上一笔，免得旧金额进到新画面里。返回是否真的收了。 */
-    fun clearIslandResult(): Boolean {
-        if (!onIsland || state?.mode !is OverlayMode.AutoRecorded) return false
-        dismiss(SAVED_COOLDOWN_MS)
-        return true
-    }
-
-    /** 识别被系统打断时收起「识别中」；正在保存的不动。 */
-    fun dropScanning() {
-        if (state?.mode is OverlayMode.Scanning) dismissImmediate()
-    }
-
     fun onIslandAction(action: String, token: Long) {
-        val current = state ?: return
-        if (!onIsland || dismissing || token != islandToken) return
+        val current = live ?: return
+        if (!onIsland || token != islandToken) return
         when (action) {
             LiveIsland.ACTION_CANCEL -> if (current.mode is OverlayMode.Scanning) {
-                onCancelScan?.invoke()
-                dismissImmediate()
+                current.onCancel?.invoke()
+                endProgress()
             }
             LiveIsland.ACTION_DONE -> if (current.mode is OverlayMode.AutoRecorded) dismiss(SAVED_COOLDOWN_MS)
         }
@@ -328,44 +334,18 @@ internal class AutoBookkeepingOverlay(
 
     /** 已从岛上打开编辑页，收起结果。 */
     fun onIslandOpened() {
-        clearIslandResult()
+        if (onIsland && live?.mode is OverlayMode.AutoRecorded) dismiss(SAVED_COOLDOWN_MS)
     }
 
-    private fun attachWindow(next: VisionOverlayState): VisionOverlayState {
-        val existing = state
-        if (view != null && !dismissing && existing != null && existing.preview == next.preview) {
-            // 原地平滑切换状态，不闪屏重建窗口；先取消任何在途保存任务防止状态回写覆盖。
-            saveSeq++
-            saveJob?.cancel()
-            saveJob = null
-            main.removeCallbacks(dismissTask)
-            main.removeCallbacks(savedDismissTask)
-            existing.mode = next.mode
-            existing.selectedDraftIndex = 0
-            existing.category = next.category
-            existing.savedIds = next.savedIds
-            existing.fingerprint = next.fingerprint
-            existing.sessionEpoch = next.sessionEpoch
-            state = existing
-            return existing
-        }
-        removeViewNow()
-        state = next
-        dismissing = false
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        openWindow(next)
-        return next
-    }
-
-    private fun openWindow(next: VisionOverlayState) {
+    private fun openWindow() {
         val ownerInstance = OverlayOwner().also { it.start() }
         owner = ownerInstance
-
         val localized = service.createConfigurationContext(
             Configuration(service.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
         )
         val appearance = AutoBookkeeping.appearance(service)
         val icons = AutoBookkeeping.categoryIconsProvider?.invoke().orEmpty()
+        visible = false
         val compose = ComposeView(localized).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setViewTreeLifecycleOwner(ownerInstance)
@@ -380,232 +360,155 @@ internal class AutoBookkeepingOverlay(
                 MoneyTheme(dark) {
                     CompositionLocalProvider(LocalCategoryIcons provides icons) {
                         AnimatedVisibility(
-                            visible = next.visible,
+                            visible = visible,
                             enter = slideInVertically { it / 2 } + fadeIn(),
                             exit = slideOutVertically { it / 2 } + fadeOut()
                         ) {
-                            VisionOverlayCard(
-                                state = next,
-                                onCategoryPick = { picked ->
-                                    if (!dismissing) {
-                                        next.category = picked
-                                        scheduleAutoDismiss(AUTO_DISMISS_MS)
-                                    }
-                                },
-                                onSelectDraft = { idx ->
-                                    val r = (next.mode as? OverlayMode.Ready)?.result ?: return@VisionOverlayCard
-                                    if (idx in r.drafts.indices) {
-                                        next.selectedDraftIndex = idx
-                                        next.category = r.drafts[idx].category.ifBlank { "其他" }
-                                        scheduleAutoDismiss(AUTO_DISMISS_MS)
-                                    }
-                                },
-                                onSaveCurrent = {
-                                    val r = (next.mode as? OverlayMode.Ready)?.result ?: return@VisionOverlayCard
-                                    val d = r.drafts.getOrNull(next.selectedDraftIndex) ?: return@VisionOverlayCard
-                                    submitDraft(next, r, d, autoMode = false, confirmation = null)
-                                },
-                                onEditDraft = { draft, entryId ->
-                                    openEditor(next, draft, entryId)
-                                },
-                                onKeepDuplicate = {
-                                    val dup = next.mode as? OverlayMode.DuplicateFound ?: return@VisionOverlayCard
-                                    submitDraft(next, dup.result, dup.draft, autoMode = false, confirmation = dup.confirmation)
-                                },
-                                onCancelDuplicate = {
-                                    val dup = next.mode as? OverlayMode.DuplicateFound ?: return@VisionOverlayCard
-                                    next.mode = OverlayMode.Ready(dup.result)
-                                    scheduleAutoDismiss(AUTO_DISMISS_MS)
-                                },
-                                onRetry = {
-                                    val f = next.mode as? OverlayMode.Failed ?: return@VisionOverlayCard
-                                    if (f.retryResult != null && f.retryDraft != null) {
-                                        submitDraft(next, f.retryResult, f.retryDraft, autoMode = false, confirmation = null)
-                                    }
-                                },
-                                onOpenApp = { openAppAndDismiss() },
-                                onDismiss = {
-                                    if (next.mode is OverlayMode.Scanning) {
-                                        onCancelScan?.invoke()
-                                        dismissImmediate()
-                                    } else {
-                                        val cd = if (next.savedIds.isNotEmpty() || next.mode is OverlayMode.AutoRecorded) SAVED_COOLDOWN_MS else DISMISS_COOLDOWN_MS
-                                        dismiss(cooldownMs = cd)
-                                    }
-                                }
-                            )
+                            state?.let { shown -> VisionOverlayCard(shown, actions(shown)) }
                         }
                     }
                 }
             }
         }
         view = compose
-
-        val attached = runCatching { windowManager.addView(compose, layoutParams()) }.isSuccess
-        if (!attached) {
-            removeViewNow()
+        if (runCatching { windowManager.addView(compose, layoutParams()) }.isFailure) {
+            drop()
             return
         }
-        main.post { if (state === next && !dismissing) next.visible = true }
+        main.post { if (view === compose && !dismissing) visible = true }
     }
 
-    private fun submitDraft(
-        current: VisionOverlayState,
-        result: VisionCaptureResult,
-        draft: ChatDraft,
-        autoMode: Boolean,
-        confirmation: String?
-    ) {
-        if (dismissing) return
-        main.removeCallbacks(dismissTask)
-        main.removeCallbacks(savedDismissTask)
+    private fun actions(current: VisionOverlayState) = object : VisionCardActions {
+        /** 收起动画里的误触和已经换掉的内容都不再响应。 */
+        private fun act(block: () -> Unit) { if (live === current) block() }
+
+        override fun pickCategory(name: String) = act {
+            current.category = name
+            schedule(current)
+        }
+
+        override fun selectDraft(index: Int) = act {
+            val result = (current.mode as? OverlayMode.Ready)?.result ?: return@act
+            val draft = result.drafts.getOrNull(index) ?: return@act
+            current.selectedDraftIndex = index
+            current.category = draft.category.ifBlank { "其他" }
+            schedule(current)
+        }
+
+        override fun save() = act {
+            val result = (current.mode as? OverlayMode.Ready)?.result ?: return@act
+            result.drafts.getOrNull(current.selectedDraftIndex)?.let { submit(current, result, it) }
+        }
+
+        override fun edit(draft: ChatDraft, entryId: Long?) = act { openEditor(current, draft, entryId) }
+
+        override fun keepBoth() = act {
+            val dup = current.mode as? OverlayMode.DuplicateFound ?: return@act
+            submit(current, dup.result, dup.draft, dup.confirmation)
+        }
+
+        override fun skipDuplicate() = act {
+            val dup = current.mode as? OverlayMode.DuplicateFound ?: return@act
+            // 一次识别出多笔时回到列表继续核对其余的。
+            if (dup.result.drafts.size > 1) changeMode(current, OverlayMode.Ready(dup.result)) else dismiss(DISMISS_COOLDOWN_MS)
+        }
+
+        override fun retry() = act {
+            val failed = current.mode as? OverlayMode.Failed ?: return@act
+            val again = current.retry
+            if (failed.retryResult != null && failed.retryDraft != null) submit(current, failed.retryResult, failed.retryDraft)
+            else if (again != null) {
+                dismiss()
+                again()
+            }
+        }
+
+        override fun enterByHand() = act {
+            val draft = (current.mode as? OverlayMode.Failed)?.retryDraft
+            openEditor(current, draft ?: ChatDraft(Kind.Expense.key, "", Day.text(Day.now()).take(16).replace('T', ' '), "", "", ""), null)
+        }
+
+        override fun openApp() = act {
+            dismiss(DISMISS_COOLDOWN_MS)
+            service.startActivity(appIntent())
+        }
+
+        override fun close() = act {
+            if (current.mode is OverlayMode.Scanning) {
+                current.onCancel?.invoke()
+                endProgress()
+            } else dismiss(if (current.savedIds.isNotEmpty() || current.mode is OverlayMode.AutoRecorded) SAVED_COOLDOWN_MS else DISMISS_COOLDOWN_MS)
+        }
+    }
+
+    /** 用户在卡片上确认的保存。锁屏后继续，解锁时显示结果。 */
+    private fun submit(current: VisionOverlayState, result: VisionCaptureResult, draft: ChatDraft, confirmation: String? = null) {
         if (current.preview) {
             changeMode(current, OverlayMode.Saved("预览已确认，未写入账本"))
-            main.postDelayed(savedDismissTask, SAVED_TOAST_MS)
             return
         }
         if (current.sessionEpoch != AutoBookkeeping.sessionEpoch) {
-            dismissImmediate()
+            dismiss()
             return
         }
-        val cents = Money.parse(draft.amount)
-        if (cents == null) {
-            changeMode(current, OverlayMode.Failed("金额格式无效，请点编辑核对", retryResult = result, retryDraft = draft))
-            scheduleAutoDismiss(ACTION_DISMISS_MS)
-            return
-        }
-        val receivable = draft.kind == "receivable"
-        val kind = if (receivable) Kind.Transfer else Kind.of(draft.kind)
-        val parsedTime = runCatching { Day.parse(draft.date.replace(' ', 'T')) }.getOrElse { Day.now() }
-        val category = if (!autoMode) current.category else draft.category.ifBlank { "其他" }
-        val fields = Fields(
-            time = Day.text(parsedTime),
-            kind = kind,
-            cents = cents,
-            merchant = draft.merchant.trim(),
-            category = category,
-            note = ((if (receivable) DUE_MARK else "") + draft.note.trim()).take(500)
-        )
-
+        val category = current.category
         changeMode(current, OverlayMode.Saving(result))
-        val mySeq = ++saveSeq
-        saveJob?.cancel()
-        saveJob = scope?.launch {
-            val session = withContext(Dispatchers.IO) { AutoBookkeeping.sessionApi(service) }
-            if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
-            if (session == null) {
-                changeMode(current, OverlayMode.Failed("请先登录记元", needsLogin = true))
-                scheduleAutoDismiss(ACTION_DISMISS_MS)
-                return@launch
+        scope.launch {
+            val outcome = try {
+                saveDraft(service, draft, category, current.sessionEpoch, confirmation)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SaveOutcome.Failed(e.message ?: "保存失败，请重试")
             }
-            val api = session.second
-            try {
-                val dup = api.create(Book.Personal.id, fields, draft.requestId, confirmation)
-                if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
-                if (dup != null) {
-                    changeMode(current, OverlayMode.DuplicateFound(result, draft, fields, dup.existing, dup.confirmation))
-                    scheduleAutoDismiss(ACTION_DISMISS_MS)
-                    return@launch
+            if (current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
+            changeMode(current, when (outcome) {
+                is SaveOutcome.Duplicate -> OverlayMode.DuplicateFound(result, draft, outcome.fields, outcome.existing, outcome.confirmation)
+                is SaveOutcome.Failed -> OverlayMode.Failed(outcome.message, outcome.expired, result, draft)
+                is SaveOutcome.Saved -> {
+                    AutoBookkeeping.onEntrySaved?.invoke()
+                    current.savedIds += draft.requestId
+                    onFinished(current.fingerprint, SAVED_COOLDOWN_MS)
+                    if (current.savedIds.size < result.drafts.size) OverlayMode.Ready(result) else OverlayMode.Saved("已记入个人账本")
                 }
-                AutoBookkeeping.onEntrySaved?.invoke()
-                current.savedIds = current.savedIds + draft.requestId
-                onFinished(current.fingerprint, SAVED_COOLDOWN_MS)
-                if (autoMode) {
-                    val savedEntryId = runCatching {
-                        api.load(Book.Personal.id).firstOrNull {
-                            it.fields.time == fields.time &&
-                                it.fields.cents == fields.cents &&
-                                it.fields.merchant == fields.merchant &&
-                                it.fields.kind == fields.kind
-                        }?.id
-                    }.getOrNull()
-                    if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
-                    changeMode(current, OverlayMode.AutoRecorded(result, draft.copy(category = category), savedEntryId))
-                    scheduleAutoDismiss(if (onIsland) ISLAND_RECORDED_DISMISS_MS else AUTO_RECORDED_DISMISS_MS)
-                } else if (result.drafts.size > 1 && current.savedIds.size < result.drafts.size) {
-                    changeMode(current, OverlayMode.Ready(result))
-                    scheduleAutoDismiss(ACTION_DISMISS_MS)
-                } else {
-                    changeMode(current, OverlayMode.Saved("已记入个人账本"))
-                    main.postDelayed(savedDismissTask, SAVED_TOAST_MS)
-                }
-            } catch (e: ApiError) {
-                if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
-                val expired = e.status == 401
-                changeMode(current, OverlayMode.Failed(
-                    message = if (expired) "登录已失效，请打开记元重新登录" else e.message,
-                    needsLogin = expired,
-                    retryResult = result,
-                    retryDraft = draft
-                ))
-                scheduleAutoDismiss(ACTION_DISMISS_MS)
-            }
+            })
         }
     }
+
+    private fun appIntent() = Intent(service, RootActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     private fun openEditor(current: VisionOverlayState, draft: ChatDraft, existingEntryId: Long?) {
         if (current.sessionEpoch != AutoBookkeeping.sessionEpoch && !current.preview) {
-            dismissImmediate()
+            dismiss()
             return
         }
-        val autoDraft = AutoBookkeeping.draftToAutoDraft(
-            draft = draft,
-            overrideCategory = if (existingEntryId == null) current.category else null,
-            existingEntryId = existingEntryId
+        AutoBookkeeping.handoffDraft(
+            AutoBookkeeping.draftToAutoDraft(
+                draft = draft,
+                overrideCategory = if (existingEntryId == null) current.category else null,
+                existingEntryId = existingEntryId
+            )
         )
-        AutoBookkeeping.handoffDraft(autoDraft)
-        dismiss(cooldownMs = if (current.preview) 0L else DISMISS_COOLDOWN_MS)
-        service.startActivity(
-            Intent(service, RootActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(AutoBookkeeping.EXTRA_AUTO_DRAFT, true)
-        )
+        dismiss(if (current.preview) 0L else DISMISS_COOLDOWN_MS)
+        service.startActivity(appIntent().putExtra(AutoBookkeeping.EXTRA_AUTO_DRAFT, true))
     }
 
-    private fun openAppAndDismiss() {
-        dismiss(cooldownMs = DISMISS_COOLDOWN_MS)
-        service.startActivity(
-            Intent(service, RootActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        )
-    }
-
-    fun dismiss(cooldownMs: Long = 0L) {
-        if (dismissing) return
-        main.removeCallbacks(dismissTask)
-        main.removeCallbacks(savedDismissTask)
-        saveJob?.cancel()
-        saveJob = null
-        val current = state ?: run { removeViewNow(); return }
+    private fun dismiss(cooldownMs: Long = 0L) {
+        val current = live ?: return
+        stopTimers()
         dismissing = true
-        if (cooldownMs > 0L && !current.preview) {
-            onFinished(current.fingerprint, cooldownMs)
-        } else {
-            onFinished(null, 0L)
-        }
-        current.visible = false
+        current.closed = true
+        if (cooldownMs > 0L && !current.preview) onFinished(current.fingerprint, cooldownMs) else onFinished(null, 0L)
+        visible = false
         leaveIsland()
-        main.removeCallbacks(removeTask)
-        main.postDelayed(removeTask, 220L)
+        main.postDelayed(removeTask, EXIT_MS)
     }
 
-    fun dismissImmediate() {
-        removeViewNow()
-    }
-
-    fun destroy() {
-        removeViewNow()
-    }
-
-    private fun removeViewNow() {
+    /** 立刻撤掉窗口和通知，不动排队的内容和正在进行的保存。 */
+    private fun drop() {
+        stopTimers()
         leaveIsland()
-        external = false
-        dismissing = false
-        main.removeCallbacks(dismissTask)
-        main.removeCallbacks(savedDismissTask)
-        main.removeCallbacks(removeTask)
-        saveJob?.cancel()
-        saveJob = null
         view?.let {
             it.disposeComposition()
             runCatching { windowManager.removeViewImmediate(it) }
@@ -613,14 +516,23 @@ internal class AutoBookkeepingOverlay(
         view = null
         owner?.destroy()
         owner = null
-        scope?.cancel()
-        scope = null
+        visible = false
+        dismissing = false
         state = null
     }
 
-    private fun scheduleAutoDismiss(delayMs: Long) {
-        main.removeCallbacks(dismissTask)
-        main.postDelayed(dismissTask, delayMs)
+    /** 关闭自动记账或切换账号：全部清掉，还没提交的不再保存。 */
+    fun clear() {
+        scope.coroutineContext[Job]?.children?.forEach { it.cancel() }
+        waiting.forEach { it.closed = true }
+        waiting.clear()
+        state?.closed = true
+        drop()
+    }
+
+    fun destroy() {
+        clear()
+        scope.cancel()
     }
 
     private fun layoutParams(): WindowManager.LayoutParams {
@@ -645,298 +557,6 @@ internal class AutoBookkeepingOverlay(
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = navBarPx + (4 * density).toInt()
-        }
-    }
-}
-
-private val QuickCategories = listOf("餐饮", "交通", "购物", "日用百货", "人情往来", "充电出行", "医疗", "娱乐", "其他")
-private val TransferCategories = listOf("转账", "人情往来", "其他")
-
-@Composable
-internal fun VisionOverlayCard(
-    state: VisionOverlayState,
-    onCategoryPick: (String) -> Unit,
-    onSelectDraft: (Int) -> Unit,
-    onSaveCurrent: () -> Unit,
-    onEditDraft: (ChatDraft, Long?) -> Unit,
-    onKeepDuplicate: () -> Unit,
-    onCancelDuplicate: () -> Unit,
-    onRetry: () -> Unit,
-    onOpenApp: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val c = MaterialTheme.colorScheme
-    val t = LocalTones.current
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)
-            .clickable(remember { MutableInteractionSource() }, null) {},
-        shape = RoundedCornerShape(28.dp),
-        color = c.surfaceContainerLow,
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.8.dp, c.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            when (val m = state.mode) {
-                is OverlayMode.Scanning -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MochiProgressRing(null, Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(
-                            "正在用 ${m.modelName} 识图…",
-                            Modifier.weight(1f),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.onSurface
-                        )
-                        ActionIcon(onDismiss) { Icon(Icons.Close, "取消", Modifier.size(18.dp), tint = c.onSurfaceVariant) }
-                    }
-                }
-
-                is OverlayMode.Saved -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(min = 44.dp)
-                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(30.dp).clip(CircleShape).background(c.primaryContainer), Alignment.Center) {
-                            Icon(Icons.Check, null, Modifier.size(18.dp), tint = c.onPrimaryContainer)
-                        }
-                        Text(m.message, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface)
-                    }
-                }
-
-                is OverlayMode.AutoRecorded -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(32.dp).clip(CircleShape).background(c.primaryContainer), Alignment.Center) {
-                            Icon(Icons.Check, null, Modifier.size(18.dp), tint = c.onPrimaryContainer)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("已自动记入个人账本", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface)
-                            Text(
-                                "${m.draft.merchant} · ${Money.parse(m.draft.amount)?.let(Money::full) ?: m.draft.amount} · ${m.draft.category}",
-                                fontSize = 13.sp,
-                                color = c.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        ActionIcon(onDismiss) { Icon(Icons.Close, "关闭", Modifier.size(18.dp), tint = c.onSurfaceVariant) }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SecondaryButton("修改这笔", Modifier.weight(1f)) { onEditDraft(m.draft, m.savedEntryId) }
-                        PrimaryButton("完成", Modifier.weight(1f), onClick = onDismiss)
-                    }
-                }
-
-                is OverlayMode.DuplicateFound -> {
-                    val old = m.existing.fields
-                    val whenLabel = if (old.day == Day.today) old.clock else "${old.day.substring(5, 7)}月${old.day.substring(8, 10)}日 ${old.clock}"
-                    Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Notice("可能重复记账：${old.merchant} ${old.signed}（$whenLabel）")
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SecondaryButton("保留原笔", Modifier.weight(1f), onClick = onCancelDuplicate)
-                            PrimaryButton("两笔都记", Modifier.weight(1.2f), onClick = onKeepDuplicate)
-                        }
-                    }
-                }
-
-                is OverlayMode.Failed -> {
-                    Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Notice(m.message, error = true)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SecondaryButton("关闭", Modifier.weight(1f), onClick = onDismiss)
-                            if (m.needsLogin) {
-                                PrimaryButton("打开记元", Modifier.weight(1.2f), onClick = onOpenApp)
-                            } else if (m.retryResult != null && m.retryDraft != null) {
-                                PrimaryButton("重试", Modifier.weight(1.2f), onClick = onRetry)
-                            }
-                        }
-                    }
-                }
-
-                is OverlayMode.Ready, is OverlayMode.Saving -> {
-                    val saving = m is OverlayMode.Saving
-                    val result = if (m is OverlayMode.Ready) m.result else (m as OverlayMode.Saving).result
-                    val draft = result.drafts.getOrNull(state.selectedDraftIndex)
-
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CategoryIcon(draft?.let { state.category } ?: "其他", 36.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                draft?.merchant?.ifBlank { "AI 识图结果" } ?: "未识别到交易",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val sub = buildList {
-                                if (state.preview) add("预览")
-                                add("个人账本")
-                                add(result.usedModel)
-                            }.joinToString(" · ")
-                            Text(sub, fontSize = 12.sp, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        ActionIcon(onDismiss, enabled = !saving) {
-                            Icon(Icons.Close, "关闭", Modifier.size(18.dp), tint = c.onSurfaceVariant)
-                        }
-                    }
-
-                    if (result.status == VisionStatus.PENDING || result.status == VisionStatus.REFUND || result.status == VisionStatus.INVALID) {
-                        val hint = when (result.status) {
-                            VisionStatus.PENDING -> result.summary.ifBlank { "待支付订单，未自动记账" }
-                            VisionStatus.REFUND -> result.summary.ifBlank { "识别到退款，请确认后入账" }
-                            else -> result.summary.ifBlank { "当前画面未发现可记账交易" }
-                        }
-                        Box(Modifier.padding(horizontal = 18.dp)) { Notice(hint) }
-                    }
-
-                    if (result.drafts.size > 1) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            result.drafts.forEachIndexed { idx, item ->
-                                val selected = idx == state.selectedDraftIndex
-                                val saved = item.requestId in state.savedIds
-                                Box(
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) c.primaryContainer else c.surfaceContainerHighest)
-                                        .clickable(enabled = !saving) { onSelectDraft(idx) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        "${idx + 1}. ${Money.parse(item.amount)?.let(Money::full) ?: item.amount}" + if (saved) " ✓" else "",
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) c.onPrimaryContainer else c.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (draft != null) {
-                        val cents = Money.parse(draft.amount)
-                        val kindLabel = if (draft.kind == "receivable") "待收款" else Kind.entries.firstOrNull { it.key == draft.kind }?.label ?: "支出"
-                        Row(
-                            Modifier.padding(horizontal = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(cents?.let(Money::full) ?: draft.amount, style = Serif.copy(fontSize = 30.sp), color = c.onSurface)
-                            Text(
-                                kindLabel,
-                                Modifier.clip(CircleShape).background(c.surfaceContainerHighest).padding(horizontal = 9.dp, vertical = 2.dp),
-                                fontSize = 12.sp,
-                                color = c.onSurfaceVariant
-                            )
-                            Text(
-                                draft.date.drop(11).take(5).ifBlank { draft.date.takeLast(5) },
-                                fontSize = 12.sp,
-                                color = c.onSurfaceVariant
-                            )
-                        }
-
-                        if (draft.kind != Kind.Refund.key) {
-                            val baseChips = if (draft.kind == Kind.Transfer.key) TransferCategories else QuickCategories
-                            val chips = (listOf(state.category) + baseChips).distinct()
-                            OverlayCategoryChips(chips, state.category, !saving, onCategoryPick)
-                        }
-                    }
-
-                    result.fallbackNote?.let {
-                        Text(it, Modifier.padding(horizontal = 18.dp), fontSize = 12.sp, color = t.warnInk)
-                    }
-
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (draft == null) {
-                            PrimaryButton("关闭", Modifier.fillMaxWidth(), onClick = onDismiss)
-                        } else {
-                            val alreadySaved = draft.requestId in state.savedIds
-                            if (!state.preview) {
-                                SecondaryButton("编辑", Modifier.weight(1f), enabled = !saving) {
-                                    onEditDraft(draft, null)
-                                }
-                            }
-                            val btnText = when {
-                                state.preview -> "确认预览"
-                                alreadySaved -> "已记入"
-                                result.status == VisionStatus.PENDING -> "确认已付再记"
-                                draft.kind == Kind.Refund.key -> "记退款"
-                                else -> "记一笔"
-                            }
-                            PrimaryButton(
-                                text = btnText,
-                                modifier = Modifier.weight(1.4f),
-                                enabled = !alreadySaved,
-                                busy = saving,
-                                onClick = onSaveCurrent
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OverlayCategoryChips(
-    chips: List<String>,
-    current: String,
-    enabled: Boolean,
-    onPick: (String) -> Unit
-) {
-    val c = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        chips.forEach { name ->
-            val selected = name == current
-            Box(
-                Modifier.heightIn(min = 44.dp).selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { onPick(name) },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(if (selected) c.primaryContainer else c.surfaceContainerHighest)
-                        .border(0.8.dp, if (selected) c.primary.copy(alpha = 0.45f) else c.outlineVariant, CircleShape)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        name,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) c.onPrimaryContainer else c.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }

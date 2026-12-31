@@ -625,7 +625,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
         }
         editor = Editor(this, null).apply {
             kind = draft.kind
-            amount = Money.input(draft.cents)
+            amount = if (draft.cents > 0) Money.input(draft.cents) else ""
             merchant = draft.merchant
             category = draft.category
             note = draft.note
