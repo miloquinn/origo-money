@@ -229,6 +229,7 @@ private fun Warnings(list: List<String>) {
 internal fun settingIcon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(addPathNodes(path), stroke = SolidColor(Color.Black), strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
 internal val SyncIcon = settingIcon("sync", "M19.5 11.5a7.5 7.5 0 0 0-13.4-4L4.5 9.25M4.5 5v4.25h4.25M4.5 12.5a7.5 7.5 0 0 0 13.4 4l1.6-1.75M19.5 19v-4.25h-4.25")
+private val UpdateIcon = settingIcon("update", "M12 4v10M8 10.25 12 14.25l4-4M5 19.5h14")
 private val ThemeIcon = settingIcon("theme", "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 4v16M12 8.5h7.1M12 12h8M12 15.5h7.1")
 
 /** 设置里的各级页面。up 是上一级，返回时逐级退回。 */
@@ -469,6 +470,9 @@ private fun SettingsHome(model: MoneyModel, padding: PaddingValues, open: (Setti
             ) { open(SettingsPage.Ai) }
             SettingRow("MCP 接入", AgentIcon) { open(SettingsPage.Mcp) }
             SettingRow("服务器", Icons.Host, value = model.serverKind) { open(SettingsPage.Server) }
+            val updater = model.updater
+            SettingRow("检查更新", UpdateIcon, value = if (updater.release != null) "有新版" else "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                trailing = null, enabled = !updater.checking, loading = updater.checking) { updater.manualCheck() }
         }
         ActionText({ leaving = true }, Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
     }

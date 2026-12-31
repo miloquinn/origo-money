@@ -201,6 +201,9 @@ private fun Main(model: MoneyModel) {
         AnimatedVisibility(model.form != null, enter = slideInVertically { it / 6 } + fadeIn(), exit = slideOutVertically { it / 6 } + fadeOut()) {
             lastForm?.let { AccountFormScreen(model, it) }
         }
+        LaunchedEffect(Unit) { model.updater.autoCheck() }
+        // 正在记账或看恢复码时先不打断。
+        if (model.updater.asking && model.editor == null && model.form == null && model.quickCapture == null && model.recoveryCode == null) UpdateDialog(model.updater)
         model.quickCapture?.let { session ->
             QuickCaptureDialog(model, session) { model.closeQuickCapture() }
         }

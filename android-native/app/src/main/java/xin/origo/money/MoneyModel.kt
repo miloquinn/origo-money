@@ -76,6 +76,7 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     internal val installs = InstallIds(app)
     private var tokens = tokenStore(serverAddress)
     private val cache = LedgerCache(app)
+    val updater = AppUpdater(app, viewModelScope) { toast = it }
     private var cacheJob: Job? = null
     var api=Api(tokens,serverAddress+"/api",installs.of(serverAddress)); private set
     val official get()=serverAddress==standard
@@ -267,6 +268,8 @@ class MoneyModel(private val app: Application) : AndroidViewModel(app) {
     }
     /** 回到前台时静默刷新。 */
     fun wake() {
+        updater.resume()
+        if (phase == Phase.Ready) updater.autoCheck()
         if (phase == Phase.Ready && SystemClock.elapsedRealtime() - lastTry > 3000) viewModelScope.launch { refresh() }
     }
 

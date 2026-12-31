@@ -10,9 +10,11 @@ android {
         applicationId = "xin.origo.money"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
+        versionCode = 36
         versionName = "1.11.0"
         buildConfigField("String", "API", "\"https://money.origo.xin/api\"")
+        // 新版清单和安装包只从这些目录读取，按顺序尝试。
+        buildConfigField("String", "UPDATE_ROOTS", "\"https://money.origo.xin/assets/android/,https://github.com/miloquinn/origo-money/releases/download/\"")
     }
     buildTypes {
         debug {
@@ -22,6 +24,7 @@ android {
                 "调试服务须使用模拟器宿主或回环地址"
             }
             buildConfigField("String", "API", "\"$local\"")
+            buildConfigField("String", "UPDATE_ROOTS", "\"${local.removeSuffix("api")}update/\"")
         }
         release {
             isMinifyEnabled = true
