@@ -83,6 +83,7 @@ import ui.feice.mochi.basic.MochiProgressRing
 private const val AUTO_DISMISS_MS = 22_000L
 private const val ACTION_DISMISS_MS = 45_000L
 private const val AUTO_RECORDED_DISMISS_MS = 6_500L
+private const val ISLAND_RECORDED_DISMISS_MS = 8_000L
 private const val SAVED_TOAST_MS = 1_200L
 private const val DISMISS_COOLDOWN_MS = 120_000L
 private const val SAVED_COOLDOWN_MS = 300_000L
@@ -146,7 +147,10 @@ internal class VisionOverlayState(
     var savedIds by mutableStateOf<Set<String>>(emptySet())
 }
 
-/** 纯视觉 AI 悬浮确认卡片（使用 TYPE_ACCESSIBILITY_OVERLAY，无需额外悬浮窗权限）。 */
+/**
+ * 识别与记账过程的显示：不需要用户操作的状态优先放到系统实时动态（流体云），
+ * 需要选择或确认、或系统不支持时用底部悬浮卡片（TYPE_ACCESSIBILITY_OVERLAY，无需额外悬浮窗权限）。
+ */
 internal class AutoBookkeepingOverlay(
     private val service: AccessibilityService,
     private val onFinished: (fingerprint: String?, cooldownMs: Long) -> Unit
@@ -161,6 +165,12 @@ internal class AutoBookkeepingOverlay(
     private var state: VisionOverlayState? = null
     private var onCancelScan: (() -> Unit)? = null
     private var dismissing = false
+    private var onIsland = false
+    /** 当前这笔来自支付通知，随后出现的结果页多半是同一笔。 */
+    private var external = false
+    /** 每次开始新的岛内会话递增，旧通知上晚到的点击据此作废。 */
+    private var islandToken = 0L
+    private var promotionCheck: Runnable? = null
 
     private val dismissTask = Runnable {
         val cooldown = if (state?.savedIds?.isNotEmpty() == true) SAVED_COOLDOWN_MS else DISMISS_COOLDOWN_MS
@@ -169,18 +179,19 @@ internal class AutoBookkeepingOverlay(
     private val savedDismissTask = Runnable { dismiss() }
     private val removeTask = Runnable { removeViewNow() }
 
-    val isShowing: Boolean get() = view != null && !dismissing
+    val isShowing: Boolean get() = state != null && !dismissing
 
     val isCriticalActive: Boolean
-        get() = view != null && !dismissing && (
+        get() = state != null && !dismissing && (
             state?.mode is OverlayMode.Saving ||
                 state?.mode is OverlayMode.DuplicateFound ||
-                state?.mode is OverlayMode.AutoRecorded
+                // 岛上的结果不挡屏幕，允许下一笔直接接上；通知记的除外，避免结果页再记一次。
+                (state?.mode is OverlayMode.AutoRecorded && (!onIsland || external))
             )
 
     fun showScanning(modelName: String, onCancel: () -> Unit) {
         onCancelScan = onCancel
-        attachWindow(VisionOverlayState(OverlayMode.Scanning(modelName), preview = false))
+        present(VisionOverlayState(OverlayMode.Scanning(modelName), preview = false))
     }
 
     fun updateScanningModel(modelName: String) {
@@ -199,7 +210,8 @@ internal class AutoBookkeepingOverlay(
         autoRecord: Boolean,
         preview: Boolean,
         manual: Boolean,
-        fingerprint: String? = null
+        fingerprint: String? = null,
+        external: Boolean = false
     ) {
         onCancelScan = null
         val next = VisionOverlayState(
@@ -208,12 +220,115 @@ internal class AutoBookkeepingOverlay(
             fingerprint = fingerprint,
             sessionEpoch = AutoBookkeeping.sessionEpoch
         )
-        val active = attachWindow(next)
         if (!preview && autoRecord && result.status == VisionStatus.PAID && result.drafts.size == 1) {
+            next.mode = OverlayMode.Saving(result)
+            val active = present(next)
+            this.external = external
             submitDraft(active, result, result.drafts.first(), autoMode = true, confirmation = null)
         } else {
+            attachWindow(next)
             scheduleAutoDismiss(if (manual) ACTION_DISMISS_MS else AUTO_DISMISS_MS)
         }
+    }
+
+    /** 能上岛就上岛，否则开卡片。 */
+    private fun present(next: VisionOverlayState): VisionOverlayState {
+        val content = islandContent(next.mode)
+        if (view != null || content == null || !LiveIsland.available(service)) return attachWindow(next)
+        if (onIsland) {
+            // 从「识别中」接着变成「记账中」，沿用同一条通知，不先撤再发。
+            saveSeq++
+            saveJob?.cancel()
+            saveJob = null
+            main.removeCallbacks(dismissTask)
+            main.removeCallbacks(savedDismissTask)
+            main.removeCallbacks(removeTask)
+            stopPromotionCheck()
+        } else {
+            removeViewNow()
+        }
+        scope?.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        state = next
+        dismissing = false
+        onIsland = true
+        islandToken++
+        if (!LiveIsland.show(service, content, islandToken)) {
+            moveToCard(next)
+            return next
+        }
+        promotionCheck = LiveIsland.checkPromotion(service) {
+            if (state === next && onIsland && !dismissing) {
+                AutoBookkeeping.recordDiagnostic("实时动态", "系统未放行，改用卡片")
+                moveToCard(next)
+            }
+        }
+        return next
+    }
+
+    /** 同一笔的状态变化都走这里：岛上放得下就更新岛，放不下就换成卡片继续。 */
+    private fun changeMode(current: VisionOverlayState, mode: OverlayMode) {
+        current.mode = mode
+        if (!onIsland || state !== current) return
+        val content = islandContent(mode)
+        if (content == null) {
+            moveToCard(current)
+            return
+        }
+        if (mode is OverlayMode.AutoRecorded) {
+            AutoBookkeeping.handoffIslandDraft(
+                AutoBookkeeping.draftToAutoDraft(mode.draft, existingEntryId = mode.savedEntryId)
+            )
+        }
+        if (!LiveIsland.show(service, content, islandToken)) moveToCard(current)
+    }
+
+    /** 只换显示位置，不动正在进行的保存。 */
+    private fun moveToCard(current: VisionOverlayState) {
+        leaveIsland()
+        openWindow(current)
+    }
+
+    private fun stopPromotionCheck() {
+        promotionCheck?.let(LiveIsland::stopCheck)
+        promotionCheck = null
+    }
+
+    private fun leaveIsland() {
+        stopPromotionCheck()
+        if (!onIsland) return
+        onIsland = false
+        AutoBookkeeping.handoffIslandDraft(null)
+        LiveIsland.cancel(service)
+    }
+
+    /** 截屏前收起岛上的上一笔，免得旧金额进到新画面里。返回是否真的收了。 */
+    fun clearIslandResult(): Boolean {
+        if (!onIsland || state?.mode !is OverlayMode.AutoRecorded) return false
+        dismiss(SAVED_COOLDOWN_MS)
+        return true
+    }
+
+    /** 识别被系统打断时收起「识别中」；正在保存的不动。 */
+    fun dropScanning() {
+        if (state?.mode is OverlayMode.Scanning) dismissImmediate()
+    }
+
+    fun onIslandAction(action: String, token: Long) {
+        val current = state ?: return
+        if (!onIsland || dismissing || token != islandToken) return
+        when (action) {
+            LiveIsland.ACTION_CANCEL -> if (current.mode is OverlayMode.Scanning) {
+                onCancelScan?.invoke()
+                dismissImmediate()
+            }
+            LiveIsland.ACTION_DONE -> if (current.mode is OverlayMode.AutoRecorded) dismiss(SAVED_COOLDOWN_MS)
+        }
+    }
+
+    /** 已从岛上打开编辑页，收起结果。 */
+    fun onIslandOpened() {
+        clearIslandResult()
     }
 
     private fun attachWindow(next: VisionOverlayState): VisionOverlayState {
@@ -237,9 +352,14 @@ internal class AutoBookkeepingOverlay(
         removeViewNow()
         state = next
         dismissing = false
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        openWindow(next)
+        return next
+    }
+
+    private fun openWindow(next: VisionOverlayState) {
         val ownerInstance = OverlayOwner().also { it.start() }
         owner = ownerInstance
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         val localized = service.createConfigurationContext(
             Configuration(service.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
@@ -324,10 +444,9 @@ internal class AutoBookkeepingOverlay(
         val attached = runCatching { windowManager.addView(compose, layoutParams()) }.isSuccess
         if (!attached) {
             removeViewNow()
-            return next
+            return
         }
         main.post { if (state === next && !dismissing) next.visible = true }
-        return next
     }
 
     private fun submitDraft(
@@ -341,7 +460,7 @@ internal class AutoBookkeepingOverlay(
         main.removeCallbacks(dismissTask)
         main.removeCallbacks(savedDismissTask)
         if (current.preview) {
-            current.mode = OverlayMode.Saved("预览已确认，未写入账本")
+            changeMode(current, OverlayMode.Saved("预览已确认，未写入账本"))
             main.postDelayed(savedDismissTask, SAVED_TOAST_MS)
             return
         }
@@ -351,7 +470,7 @@ internal class AutoBookkeepingOverlay(
         }
         val cents = Money.parse(draft.amount)
         if (cents == null) {
-            current.mode = OverlayMode.Failed("金额格式无效，请点编辑核对", retryResult = result, retryDraft = draft)
+            changeMode(current, OverlayMode.Failed("金额格式无效，请点编辑核对", retryResult = result, retryDraft = draft))
             scheduleAutoDismiss(ACTION_DISMISS_MS)
             return
         }
@@ -368,14 +487,14 @@ internal class AutoBookkeepingOverlay(
             note = ((if (receivable) DUE_MARK else "") + draft.note.trim()).take(500)
         )
 
-        current.mode = OverlayMode.Saving(result)
+        changeMode(current, OverlayMode.Saving(result))
         val mySeq = ++saveSeq
         saveJob?.cancel()
         saveJob = scope?.launch {
             val session = withContext(Dispatchers.IO) { AutoBookkeeping.sessionApi(service) }
             if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
             if (session == null) {
-                current.mode = OverlayMode.Failed("请先登录记元", needsLogin = true)
+                changeMode(current, OverlayMode.Failed("请先登录记元", needsLogin = true))
                 scheduleAutoDismiss(ACTION_DISMISS_MS)
                 return@launch
             }
@@ -384,7 +503,7 @@ internal class AutoBookkeepingOverlay(
                 val dup = api.create(Book.Personal.id, fields, draft.requestId, confirmation)
                 if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
                 if (dup != null) {
-                    current.mode = OverlayMode.DuplicateFound(result, draft, fields, dup.existing, dup.confirmation)
+                    changeMode(current, OverlayMode.DuplicateFound(result, draft, fields, dup.existing, dup.confirmation))
                     scheduleAutoDismiss(ACTION_DISMISS_MS)
                     return@launch
                 }
@@ -401,24 +520,24 @@ internal class AutoBookkeepingOverlay(
                         }?.id
                     }.getOrNull()
                     if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
-                    current.mode = OverlayMode.AutoRecorded(result, draft.copy(category = category), savedEntryId)
-                    scheduleAutoDismiss(AUTO_RECORDED_DISMISS_MS)
+                    changeMode(current, OverlayMode.AutoRecorded(result, draft.copy(category = category), savedEntryId))
+                    scheduleAutoDismiss(if (onIsland) ISLAND_RECORDED_DISMISS_MS else AUTO_RECORDED_DISMISS_MS)
                 } else if (result.drafts.size > 1 && current.savedIds.size < result.drafts.size) {
-                    current.mode = OverlayMode.Ready(result)
+                    changeMode(current, OverlayMode.Ready(result))
                     scheduleAutoDismiss(ACTION_DISMISS_MS)
                 } else {
-                    current.mode = OverlayMode.Saved("已记入个人账本")
+                    changeMode(current, OverlayMode.Saved("已记入个人账本"))
                     main.postDelayed(savedDismissTask, SAVED_TOAST_MS)
                 }
             } catch (e: ApiError) {
                 if (mySeq != saveSeq || state !== current || dismissing || current.sessionEpoch != AutoBookkeeping.sessionEpoch) return@launch
                 val expired = e.status == 401
-                current.mode = OverlayMode.Failed(
+                changeMode(current, OverlayMode.Failed(
                     message = if (expired) "登录已失效，请打开记元重新登录" else e.message,
                     needsLogin = expired,
                     retryResult = result,
                     retryDraft = draft
-                )
+                ))
                 scheduleAutoDismiss(ACTION_DISMISS_MS)
             }
         }
@@ -465,6 +584,7 @@ internal class AutoBookkeepingOverlay(
             onFinished(null, 0L)
         }
         current.visible = false
+        leaveIsland()
         main.removeCallbacks(removeTask)
         main.postDelayed(removeTask, 220L)
     }
@@ -478,6 +598,8 @@ internal class AutoBookkeepingOverlay(
     }
 
     private fun removeViewNow() {
+        leaveIsland()
+        external = false
         dismissing = false
         main.removeCallbacks(dismissTask)
         main.removeCallbacks(savedDismissTask)

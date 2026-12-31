@@ -114,6 +114,12 @@ class RootActivity : ComponentActivity() {
             model.consumeAutoDraft()
             return
         }
+        if (intent.getBooleanExtra(AutoBookkeeping.EXTRA_ISLAND_DRAFT, false)) {
+            intent.removeExtra(AutoBookkeeping.EXTRA_ISLAND_DRAFT)
+            if (AutoBookkeeping.openIslandDraft()) model.consumeAutoDraft()
+            else model.toast = "这笔已记入个人账本，可在明细里修改"
+            return
+        }
         if (intent.getBooleanExtra(AutoBookkeeping.EXTRA_OPEN_AUTO_SETTINGS, false)) {
             intent.removeExtra(AutoBookkeeping.EXTRA_OPEN_AUTO_SETTINGS)
             model.page = Page.Settings

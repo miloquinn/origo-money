@@ -116,6 +116,7 @@ enum class ExternalOverlayOutcome { SHOWN, COOLDOWN_SKIPPED, UNAVAILABLE }
 
 object AutoBookkeeping {
     const val EXTRA_AUTO_DRAFT = "xin.origo.money.extra.AUTO_DRAFT"
+    const val EXTRA_ISLAND_DRAFT = "xin.origo.money.extra.ISLAND_DRAFT"
     const val EXTRA_OPEN_AUTO_SETTINGS = "xin.origo.money.extra.OPEN_AUTO_SETTINGS"
     private const val OVERLAY_DRAFT_TTL_MS = 120_000L
     private const val NOTIF_DRAFT_TTL_MS = 15 * 60_000L
@@ -149,6 +150,10 @@ object AutoBookkeeping {
 
     @Volatile
     private var pendingDraft: AutoDraft? = null
+
+    /** 岛上刚记的那笔，点「修改这笔」才转成 [pendingDraft]，避免顶掉通知里还没处理的草稿。 */
+    @Volatile
+    private var islandDraft: AutoDraft? = null
 
     @Volatile
     internal var activeService: AutoBookkeepingService? = null
@@ -463,6 +468,19 @@ object AutoBookkeeping {
         pendingDraft = draft
     }
 
+    internal fun handoffIslandDraft(draft: AutoDraft?) {
+        islandDraft = draft
+    }
+
+    /** 从岛上点进来：取出那笔待编辑，并收起岛。点晚了已经没有这笔时返回 false，不能去打开别的草稿。 */
+    fun openIslandDraft(): Boolean {
+        val draft = islandDraft ?: return false
+        islandDraft = null
+        handoffDraft(draft)
+        activeService?.onIslandOpened()
+        return true
+    }
+
     fun hasFreshDraft(): Boolean = pendingDraft?.isFresh() == true
 
     fun consumeDraft(): AutoDraft? {
@@ -473,6 +491,7 @@ object AutoBookkeeping {
 
     fun onDisabled(context: Context) {
         pendingDraft = null
+        islandDraft = null
         runCatching { context.applicationContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
         activeService?.dismissImmediate()
     }
@@ -487,6 +506,7 @@ object AutoBookkeeping {
         sessionEpoch++
         sessionPresentHint = false
         pendingDraft = null
+        islandDraft = null
         merchantCategoryLookup = null
         categoryIconsProvider = null
         synchronized(this) { recentDetections.clear() }

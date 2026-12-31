@@ -45,6 +45,8 @@ class AutoBookkeepingService : AccessibilityService() {
         private const val FLOW_CANCEL_GRACE_MS = 400L
         private const val TILE_DISMISS_DELAY_MS = 420L
         private const val SCREENSHOT_HIDE_SETTLE_MS = 90L
+        /** 撤下系统通知是异步的，胶囊还有收起动画，比撤自己的窗口慢。 */
+        private const val ISLAND_HIDE_SETTLE_MS = 450L
         private const val AUTO_WINDOW_COOLDOWN_MS = 35_000L
         private val TRANSIENT_SYSTEM_PACKAGES = setOf(
             "com.android.systemui",
@@ -112,6 +114,7 @@ class AutoBookkeepingService : AccessibilityService() {
         AutoBookkeeping.activeService = this
         AutoBookkeeping.setServiceRunning(true)
         AutoBookkeepingPrefs.watchAccessibility(this, true)
+        LiveIsland.cancel(this) // 上次进程被杀时可能留下的
         overlay = AutoBookkeepingOverlay(this) { fp, cooldownMs ->
             if (fp != null && cooldownMs > 0L) recordFingerprintCooldown(fp, cooldownMs)
             refreshTriggerVisibility()
@@ -185,6 +188,7 @@ class AutoBookkeepingService : AccessibilityService() {
         when (step) {
             PayStep.None -> Unit
             PayStep.Started -> {
+                overlay?.clearIslandResult() // 填写页停留时就收起，赶在过渡窗口截图之前
                 val what = if (window == PayWindow.Kinda) "进入Kinda容器" else "进入付款流程"
                 AutoBookkeeping.recordDiagnostic(app.label, "$what $shortCls")
                 return
@@ -384,7 +388,7 @@ class AutoBookkeepingService : AccessibilityService() {
                 val ctx = withContext(Dispatchers.IO) { AutoBookkeeping.backgroundAiContext(this@AutoBookkeepingService, epoch) }
                 if (seq != captureSeq || epoch != AutoBookkeeping.sessionEpoch || isKeyguardLocked()) return@launch
                 if (ctx == null) {
-                    overlay?.dismissImmediate()
+                    overlay?.showFailure("这笔没有记上，请打开记元检查登录和网络", needsLogin = true)
                     return@launch
                 }
                 val defaultMerchant = when {
@@ -405,7 +409,7 @@ class AutoBookkeepingService : AccessibilityService() {
                 val result = VisionFlowPromoter.promoteIfConfirmed(rawResult, flowClass)
                 if (result.status == VisionStatus.INVALID || result.drafts.isEmpty()) {
                     AutoBookkeeping.recordDiagnostic(sourceLabel, "预存图AI判定无需记账(${result.status.wire})")
-                    overlay?.dismissImmediate()
+                    overlay?.showFailure("这笔没有记上：没有识别到付款金额", needsLogin = false)
                     return@launch
                 }
                 val fp = resultFingerprint(result)
@@ -434,7 +438,9 @@ class AutoBookkeepingService : AccessibilityService() {
                 if (seq != captureSeq) return@launch
                 val msg = (e as? ApiError)?.message ?: e.message ?: "视觉识图失败"
                 AutoBookkeeping.recordDiagnostic(sourceLabel, msg)
-                overlay?.dismissImmediate()
+                // 已确认付款却没记上，要让用户知道，不能悄悄收起。
+                if (isKeyguardLocked()) overlay?.dismissImmediate()
+                else overlay?.showFailure("这笔没有记上：$msg", needsLogin = (e as? ApiError)?.status == 401)
             } finally {
                 if (seq == captureSeq) {
                     capturing = false
@@ -447,6 +453,7 @@ class AutoBookkeepingService : AccessibilityService() {
 
     override fun onInterrupt() {
         cancelPendingWork()
+        overlay?.dropScanning()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -509,6 +516,14 @@ class AutoBookkeepingService : AccessibilityService() {
         }
     }
 
+    fun onIslandAction(action: String, token: Long) {
+        main.post { overlay?.onIslandAction(action, token) }
+    }
+
+    fun onIslandOpened() {
+        main.post { overlay?.onIslandOpened() }
+    }
+
     fun showPreview(origoUser: Boolean = false) {
         main.post {
             overlay?.showResult(AutoBookkeeping.demoVisionResult(origoUser), autoRecord = false, preview = true, manual = true)
@@ -559,7 +574,7 @@ class AutoBookkeepingService : AccessibilityService() {
                 return@post
             }
             hideEdgeTrigger()
-            overlay?.showResult(result, autoRecord = autoRecord, preview = false, manual = false, fingerprint = fp)
+            overlay?.showResult(result, autoRecord = autoRecord, preview = false, manual = false, fingerprint = fp, external = true)
             onOutcome(ExternalOverlayOutcome.SHOWN)
         }
     }
@@ -600,6 +615,7 @@ class AutoBookkeepingService : AccessibilityService() {
         val seq = ++captureSeq
         val epoch = AutoBookkeeping.sessionEpoch
         hideEdgeTrigger()
+        val hidIsland = overlay?.clearIslandResult() == true
         overlay?.dismissImmediate()
 
         // 等待浮标隐藏生效后再截屏，确保画面干净无遮挡。
@@ -663,7 +679,7 @@ class AutoBookkeepingService : AccessibilityService() {
             )
         }
         screenshotSettleTask = settle
-        main.postDelayed(settle, SCREENSHOT_HIDE_SETTLE_MS)
+        main.postDelayed(settle, if (hidIsland) ISLAND_HIDE_SETTLE_MS else SCREENSHOT_HIDE_SETTLE_MS)
     }
 
     private fun runVisionPipeline(bitmap: Bitmap, manual: Boolean, sourceLabel: String, epoch: Long, seq: Long) {
@@ -743,9 +759,9 @@ class AutoBookkeepingService : AccessibilityService() {
                 if (seq != captureSeq) return@launch
                 val msg = (e as? ApiError)?.message ?: e.message ?: "视觉识图失败"
                 AutoBookkeeping.recordDiagnostic(sourceLabel, msg)
-                if (manual && !isKeyguardLocked()) {
+                if (!isKeyguardLocked()) {
                     val needsLogin = (e as? ApiError)?.status == 401
-                    overlay?.showFailure(msg, needsLogin = needsLogin)
+                    overlay?.showFailure(if (manual) msg else "这笔没有记上：$msg", needsLogin = needsLogin)
                 } else {
                     overlay?.dismissImmediate()
                 }

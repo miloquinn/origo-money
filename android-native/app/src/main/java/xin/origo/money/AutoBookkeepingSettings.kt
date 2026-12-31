@@ -56,12 +56,14 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
     var a11yGranted by remember { mutableStateOf(AutoBookkeeping.isAccessibilityEnabled(context)) }
     var notifGranted by remember { mutableStateOf(AutoBookkeeping.isNotificationListenerEnabled(context)) }
     var postNotifGranted by remember { mutableStateOf(AutoBookkeeping.hasPostNotificationsPermission(context)) }
+    var islandAllowed by remember { mutableStateOf(LiveIsland.allowed(context)) }
     var apps by remember { mutableStateOf(AutoBookkeepingPrefs.enabledApps(context)) }
     var smsEnabled by remember { mutableStateOf(AutoBookkeepingPrefs.isSmsEnabled(context)) }
     var localPreview by remember { mutableStateOf<VisionOverlayState?>(null) }
 
     val requestPostNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         postNotifGranted = ok || AutoBookkeeping.hasPostNotificationsPermission(context)
+        islandAllowed = LiveIsland.allowed(context)
         if (!postNotifGranted) model.toast = "未允许通知提醒，锁屏捕获将无法弹出提示"
     }
 
@@ -72,6 +74,7 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
                 a11yGranted = AutoBookkeeping.isAccessibilityEnabled(context)
                 notifGranted = AutoBookkeeping.isNotificationListenerEnabled(context)
                 postNotifGranted = AutoBookkeeping.hasPostNotificationsPermission(context)
+                islandAllowed = LiveIsland.allowed(context)
                 enabled = AutoBookkeepingPrefs.isEnabled(context)
                 autoCapture = AutoBookkeepingPrefs.isAutoCaptureEnabled(context)
                 floatingTrigger = AutoBookkeepingPrefs.isFloatingTriggerEnabled(context)
@@ -149,6 +152,22 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
             },
             onClick = ::openNotificationAccess
         )
+        if (enabled && LiveIsland.supported()) {
+            SettingRow(
+                title = "实时动态（流体云）",
+                note = "识别进度和记账结果显示在状态栏胶囊里，需要你确认时才弹出卡片。未开启时都用卡片。",
+                value = when {
+                    !islandAllowed -> "未开启"
+                    LiveIsland.refused -> "系统未放行"
+                    else -> "已开启"
+                },
+                onClick = {
+                    LiveIsland.retry()
+                    if (!postNotifGranted) requestPostNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else if (!LiveIsland.openSettings(context)) model.toast = "无法打开系统通知设置"
+                }
+            )
+        }
         if (enabled) {
             SettingRow(
                 title = "后台保活与耗电管理",
@@ -235,6 +254,15 @@ fun AutoBookkeepingSettings(model: MoneyModel) {
                     initialMode = OverlayMode.Ready(AutoBookkeeping.demoVisionResult(model.origoUser)),
                     preview = true
                 ).apply { visible = true }
+            }
+        }
+    }
+    if (enabled && islandAllowed) {
+        SettingGroup {
+            SettingRow("预览实时动态", note = "用示例数据看看胶囊效果，不会入账。") {
+                LiveIsland.retry()
+                val shown = LiveIsland.preview(context) { model.toast = "系统没有放行实时动态，将继续使用卡片" }
+                if (!shown) model.toast = "实时动态暂不可用"
             }
         }
     }
